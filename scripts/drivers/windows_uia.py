@@ -12,11 +12,13 @@ from typing import Any
 from PIL import Image
 
 if __package__ and "." in __package__:
+    from ..cdb_capture import DEFAULT_WARNING_PATTERNS, build_cdb_launch_command, collect_warning_matches, resolve_cdb_path
     from ..ui_driver import UIDriver
 else:
     scripts_dir = Path(__file__).resolve().parents[1]
     if str(scripts_dir) not in sys.path:
         sys.path.insert(0, str(scripts_dir))
+    from cdb_capture import DEFAULT_WARNING_PATTERNS, build_cdb_launch_command, collect_warning_matches, resolve_cdb_path
     from ui_driver import UIDriver
 
 try:
@@ -124,16 +126,31 @@ EXACT_ACCESSIBLE_NAMES: dict[str, str] = {
 class WindowsUIADriver(UIDriver):
     """Minimal Windows UIA driver with exact anchor matching only."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        debug_capture: str = "none",
+        cdb_path: str | Path | None = None,
+        cdb_output_dir: str | Path | None = None,
+    ) -> None:
         if auto is None:
             raise RuntimeError(
                 "uiautomation is required for the Windows UIA driver. "
                 "Install dependencies from .claude/skills/runtime-validation-runner-v2/requirements.txt first."
             )
+        if debug_capture not in {"none", "cdb"}:
+            raise ValueError(f"unsupported debug_capture: {debug_capture}")
         self._process: subprocess.Popen[str] | None = None
         self._window: Any | None = None
         self._window_title_pattern: str = ""
         self._last_capture_scope: str = "window"
+        self._debug_capture = debug_capture
+        self._cdb_path = None if cdb_path in (None, "") else resolve_cdb_path(str(cdb_path))
+        self._cdb_output_dir = None if cdb_output_dir in (None, "") else Path(cdb_output_dir).expanduser().resolve()
+        self._cdb_stdout_path: Path | None = None
+        self._cdb_stderr_path: Path | None = None
+        self._cdb_stdout_handle: Any | None = None
+        self._cdb_stderr_handle: Any | None = None
 
     def launch_app(self, exe_path: str, args: list[str] | None = None) -> int:
         """Launch the target application and store the process handle."""
@@ -142,8 +159,28 @@ class WindowsUIADriver(UIDriver):
         if not resolved_exe.is_file():
             raise FileNotFoundError(f"application executable not found: {resolved_exe}")
 
-        command = [str(resolved_exe), *(args or [])]
-        self._process = subprocess.Popen(command, cwd=str(resolved_exe.parent))
+        if self._debug_capture == "cdb":
+            output_dir = self._cdb_output_dir or (resolved_exe.parent / "runtime-validation-cdb")
+            output_dir.mkdir(parents=True, exist_ok=True)
+            self._cdb_stdout_path = output_dir / "cdb.log"
+            self._cdb_stderr_path = output_dir / "cdb.err.log"
+            self._cdb_stdout_handle = self._cdb_stdout_path.open("w", encoding="utf-8", errors="ignore")
+            self._cdb_stderr_handle = self._cdb_stderr_path.open("w", encoding="utf-8", errors="ignore")
+            command = build_cdb_launch_command(
+                self._cdb_path or resolve_cdb_path(None),
+                resolved_exe,
+                args or [],
+            )
+            self._process = subprocess.Popen(
+                command,
+                cwd=str(resolved_exe.parent),
+                stdout=self._cdb_stdout_handle,
+                stderr=self._cdb_stderr_handle,
+                text=True,
+            )
+        else:
+            command = [str(resolved_exe), *(args or [])]
+            self._process = subprocess.Popen(command, cwd=str(resolved_exe.parent))
         self._window = None
         self._window_title_pattern = ""
         return int(self._process.pid)
@@ -458,9 +495,7 @@ class WindowsUIADriver(UIDriver):
     def close(self) -> None:
         """Terminate the launched child process when the run finishes."""
 
-        if self._process is None:
-            return
-        if self._process.poll() is None:
+        if self._process is not None and self._process.poll() is None:
             self._process.terminate()
             try:
                 self._process.wait(timeout=5)
@@ -470,11 +505,44 @@ class WindowsUIADriver(UIDriver):
         self._process = None
         self._window = None
         self._window_title_pattern = ""
+        if self._cdb_stdout_handle is not None:
+            self._cdb_stdout_handle.close()
+            self._cdb_stdout_handle = None
+        if self._cdb_stderr_handle is not None:
+            self._cdb_stderr_handle.close()
+            self._cdb_stderr_handle = None
+
+    def collect_debug_capture_diagnostics(
+        self,
+        warning_patterns: list[str] | None = None,
+    ) -> dict[str, object]:
+        """Collect cdb output diagnostics after the scenario run."""
+
+        if self._debug_capture != "cdb":
+            return {"status": "disabled"}
+        patterns = [*DEFAULT_WARNING_PATTERNS, *(warning_patterns or [])]
+        log_paths = [
+            path
+            for path in [self._cdb_stdout_path, self._cdb_stderr_path]
+            if path is not None
+        ]
+        warnings = collect_warning_matches(log_paths, patterns)
+        return {
+            "status": "configured",
+            "warning_count": len(warnings),
+            "warnings": warnings,
+            "cdb_log": None if self._cdb_stdout_path is None else str(self._cdb_stdout_path),
+            "cdb_error_log": None if self._cdb_stderr_path is None else str(self._cdb_stderr_path),
+        }
 
     def _find_window(self, title_pattern: str) -> Any | None:
         """Find a top-level window, filtering by current process when possible."""
 
-        process_id = self._process.pid if self._process is not None else None
+        process_id = (
+            None
+            if getattr(self, "_debug_capture", "none") == "cdb"
+            else self._process.pid if self._process is not None else None
+        )
         for control in self._iter_top_level_windows():
             control_process_id = getattr(control, "ProcessId", None)
             if process_id is not None and control_process_id != process_id:

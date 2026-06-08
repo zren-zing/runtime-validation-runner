@@ -33,6 +33,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     parser.add_argument("--scenario", required=True)
     parser.add_argument("--config")
+    parser.add_argument("--debug-capture", choices=["none", "cdb"], default="none")
+    parser.add_argument("--cdb-path")
+    parser.add_argument("--cdb-output-dir")
+    parser.add_argument("--debug-warning-pattern", action="append", default=[])
+    parser.add_argument("--fail-on-debug-warnings", action="store_true")
     return parser
 
 
@@ -195,10 +200,19 @@ def _build_run_dir(scenario_id: str, *, scenario_path: Path) -> Path:
     return project_root / "build" / "runtime-validation" / f"{timestamp}-{safe_id}"
 
 
-def _build_driver() -> WindowsUIADriver:
+def _build_driver(
+    *,
+    debug_capture: str = "none",
+    cdb_path: str | None = None,
+    cdb_output_dir: Path | None = None,
+) -> WindowsUIADriver:
     if platform.system().lower() != "windows":
         raise RuntimeError("only the Windows UIA driver is implemented in Task 4")
-    return WindowsUIADriver()
+    return WindowsUIADriver(
+        debug_capture=debug_capture,
+        cdb_path=cdb_path,
+        cdb_output_dir=cdb_output_dir,
+    )
 
 
 def _write_result(run_dir: Path, result: dict[str, object]) -> Path:
@@ -236,7 +250,18 @@ def _build_stdout_summary(
 ) -> dict[str, object]:
     """向 stdout 输出稳定的结构化摘要，便于调用方统一消费。"""
 
-    return {
+    diagnostics = result.get("diagnostics", {})
+    debug_capture = (
+        cast(dict[str, object], diagnostics).get("debug_capture", {})
+        if isinstance(diagnostics, dict)
+        else {}
+    )
+    debug_warning_count = (
+        cast(dict[str, object], debug_capture).get("warning_count")
+        if isinstance(debug_capture, dict)
+        else None
+    )
+    summary = {
         "scenario_id": scenario_id,
         "status": result["status"],
         "result_path": None if result_path is None else str(result_path),
@@ -248,6 +273,9 @@ def _build_stdout_summary(
         else 0,
         "error": result.get("error"),
     }
+    if debug_warning_count is not None:
+        summary["debug_warning_count"] = debug_warning_count
+    return summary
 
 
 def _read_tail_lines(path: Path, limit: int) -> list[tuple[int, str]]:
@@ -398,7 +426,18 @@ def main() -> int:
         )
         scenario_id = bound_scenario.scenario_id
         run_dir = _fallback_run_dir(scenario_id=scenario_id, scenario_path=scenario_path)
-        driver = _build_driver()
+        cdb_output_dir = (
+            None
+            if args.cdb_output_dir in (None, "")
+            else Path(args.cdb_output_dir).expanduser().resolve()
+        )
+        if cdb_output_dir is None and args.debug_capture == "cdb":
+            cdb_output_dir = run_dir / "debug-capture"
+        driver = _build_driver(
+            debug_capture=args.debug_capture,
+            cdb_path=args.cdb_path,
+            cdb_output_dir=cdb_output_dir,
+        )
         result = run_scenario(bound_scenario, driver, run_dir)
     except Exception as exc:
         result = build_result_document(
@@ -419,8 +458,12 @@ def main() -> int:
             input_profile=input_profile,
         )
     finally:
+        debug_capture_diagnostics: dict[str, object] | None = None
         if driver is not None:
             driver.close()
+            collector = getattr(driver, "collect_debug_capture_diagnostics", None)
+            if callable(collector):
+                debug_capture_diagnostics = collector(list(args.debug_warning_pattern or []))
 
     existing_diagnostics = result.get("diagnostics")
     merged_diagnostics = (
@@ -430,11 +473,13 @@ def main() -> int:
     )
     merged_diagnostics.update(
         _collect_runtime_diagnostics(
-        runtime_config=runtime_config,
-        project_root=project_root,
-        config_path=config_path,
+            runtime_config=runtime_config,
+            project_root=project_root,
+            config_path=config_path,
         )
     )
+    if debug_capture_diagnostics is not None:
+        merged_diagnostics["debug_capture"] = debug_capture_diagnostics
     result["diagnostics"] = merged_diagnostics
     existing_input_profile = result.get("input_profile")
     merged_input_profile = (
@@ -443,7 +488,20 @@ def main() -> int:
         else {}
     )
     merged_input_profile.update(input_profile)
+    merged_input_profile["debug_capture"] = args.debug_capture
     result["input_profile"] = merged_input_profile
+
+    debug_capture = merged_diagnostics.get("debug_capture")
+    if (
+        args.fail_on_debug_warnings
+        and isinstance(debug_capture, dict)
+        and int(debug_capture.get("warning_count", 0)) > 0
+    ):
+        result["status"] = "failed"
+        result["error"] = {
+            "type": "DebugCaptureWarningError",
+            "message": f"cdb captured {debug_capture.get('warning_count')} warning line(s)",
+        }
 
     try:
         result_path = _write_result(run_dir, result)

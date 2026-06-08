@@ -20,6 +20,7 @@ Current limitations:
 - Windows is the only implemented runtime lane.
 - Linux AT-SPI is interface scaffolding only.
 - OpenCV captcha detection is implemented; external AI captcha solving is only a placeholder contract.
+- cdb debug capture requires Windows Debugging Tools.
 
 ## Repository Layout
 
@@ -65,6 +66,7 @@ python --version
 python -c "import yaml, pytest"
 python -c "import uiautomation; from PIL import ImageGrab"
 python -c "import cv2"
+Test-Path "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
 ```
 
 ## Running A Scenario
@@ -75,6 +77,16 @@ The runner accepts a scenario file and an optional runtime config file:
 python scripts/run.py `
   --scenario path/to/scenario.yaml `
   --config path/to/runtime-validation.local.yaml
+```
+
+Run the same scenario with built-in cdb debug-output capture:
+
+```powershell
+python scripts/run.py `
+  --scenario path/to/scenario.yaml `
+  --config path/to/runtime-validation.local.yaml `
+  --debug-capture cdb `
+  --fail-on-debug-warnings
 ```
 
 For UnifiedProMax-style usage, copy one of the templates from `references/scenarios/` into the host project's scenario directory, then update:
@@ -131,6 +143,43 @@ It also provides `${TIMESTAMP}` at runtime.
 - `screenshot`
 - `wait`
 
+## cdb Debug Capture
+
+Use cdb capture when Visual Studio Output-window style runtime warnings must be collected automatically. The runner supports two paths:
+
+- `scripts/run.py --debug-capture cdb` launches `launch_app` steps under cdb while keeping the normal UIA scenario flow.
+- `scripts/cdb_capture.py` can attach cdb to an already running process, or launch an executable under cdb and then run a scenario.
+
+Attach to an existing process:
+
+```powershell
+python scripts/cdb_capture.py `
+  --mode attach `
+  --process-name UnifiedProMax `
+  --scenario path/to/no-launch-scenario.yaml `
+  --config path/to/runtime-validation.local.yaml
+```
+
+Launch under cdb:
+
+```powershell
+python scripts/cdb_capture.py `
+  --mode launch `
+  --exe path/to/UnifiedProMax.exe `
+  --scenario path/to/scenario.yaml `
+  --config path/to/runtime-validation.local.yaml
+```
+
+Useful switches:
+
+- `--cdb-path`: override cdb executable discovery.
+- `--debug-warning-pattern`: add warning regexes for direct `run.py` cdb capture.
+- `--warning-pattern`: add warning regexes for `cdb_capture.py`.
+- `--fail-on-debug-warnings`: fail direct `run.py` runs when debug warnings are detected.
+- `--allow-warnings`: keep `cdb_capture.py` green when warning patterns match.
+
+Captured output is scanned for QML/runtime warning patterns such as native style customization, `TypeError`, `ReferenceError`, `QQmlExpression`, and non-NOTIFYable property warnings.
+
 ## Evidence Output
 
 Each run writes artifacts under the host project's `build/runtime-validation/<run-id>/` directory:
@@ -143,6 +192,17 @@ build/runtime-validation/<run-id>/
 `-- captcha-debug/
 ```
 
+When cdb capture is enabled, additional artifacts are written under either `<run-id>/debug-capture/` for direct `run.py` capture or `build/runtime-validation-cdb/<run-id>/` for the wrapper:
+
+```text
+build/runtime-validation-cdb/<run-id>/
+|-- summary.json
+|-- cdb.log
+|-- cdb.err.log
+|-- runner.stdout.log
+`-- runner.stderr.log
+```
+
 The command prints a compact JSON summary to stdout:
 
 ```json
@@ -151,6 +211,7 @@ The command prints a compact JSON summary to stdout:
   "status": "passed",
   "result_path": "build/runtime-validation/<run-id>/result.json",
   "artifact_count": 3,
+  "debug_warning_count": 0,
   "interface_error_count": 0,
   "error": null
 }

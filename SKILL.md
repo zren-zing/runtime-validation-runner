@@ -18,6 +18,11 @@ description: Use when running or maintaining project-owned UnifiedProMax runtime
 - Captcha handling:
   - OpenCV-first target detection is implemented.
   - AI fallback is contract-only in the current version and returns `None`.
+- Optional cdb debug-output capture:
+  - `scripts/run.py --debug-capture cdb` launches `launch_app` steps under cdb and keeps UIA actions in the same scenario.
+  - `scripts/cdb_capture.py` can attach cdb to an already running client process, or launch the client under cdb.
+  - The standard scenario runner is still used for UIA actions; cdb only captures debugger console output.
+  - Captured output is scanned for QML/runtime warning patterns such as native style customization, `TypeError`, `ReferenceError`, `QQmlExpression`, and non-NOTIFYable property warnings.
 - Linux AT-SPI remains interface scaffolding only and is not part of the delivered runtime lane.
 
 ## Preflight
@@ -31,6 +36,8 @@ description: Use when running or maintaining project-owned UnifiedProMax runtime
   - `python -c "import cv2"`
 - Confirm the target executable path referenced by the scenario exists before running:
   - `build/bin/UnifiedProMax.exe`
+- When cdb capture is needed, confirm Windows Debugging Tools are available:
+  - `Test-Path "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"`
 
 ## Install
 - Install all skill dependencies:
@@ -45,6 +52,15 @@ description: Use when running or maintaining project-owned UnifiedProMax runtime
 ## Inputs
 - `--config`: unified runtime input config in YAML or JSON for credentials, service address, and log paths.
 - `--scenario`: project-owned scenario YAML to execute.
+- cdb capture extension:
+  - `--debug-capture cdb`: enable cdb capture directly in `scripts/run.py`; YAML `launch_app` steps will launch through cdb.
+  - `--fail-on-debug-warnings`: mark the run failed when captured cdb output contains warning pattern matches.
+  - `--debug-warning-pattern`: add a custom regex for direct runner cdb output scanning.
+  - `--cdb-output-dir`: override the direct runner cdb output directory; default is `<run-dir>/debug-capture`.
+  - `--mode attach`: attach cdb to an existing process by `--pid` or `--process-name`.
+  - `--mode launch`: launch the target executable under cdb with `--exe`.
+  - `--warning-pattern`: add a custom regex for debugger output scanning.
+  - `--allow-warnings`: keep the wrapper result green even when warning patterns match.
 
 ## Runtime Safety
 - Non-essential steps must not rely on the user's physical mouse or keyboard.
@@ -89,10 +105,47 @@ python .claude/skills/runtime-validation-runner-v2/scripts/run.py `
   --config scripts/rva/config/runtime-validation.local.yaml
 ```
 
+### cdb Debug Output Capture
+Use this when Visual Studio Output-window style warnings must be collected automatically.
+For normal launch flows, prefer the direct `run.py --debug-capture cdb` switch because it preserves existing scenario YAML with `launch_app`.
+For captcha-heavy flows, use the attach wrapper after logging in first, then run a no-launch navigation scenario.
+
+Run a normal scenario with built-in cdb capture:
+```powershell
+python .codex/skills/runtime-validation-runner-v2/scripts/run.py `
+  --scenario scripts/rva/scenarios/RVA-WORK-001.yaml `
+  --config scripts/rva/config/runtime-validation.local.yaml `
+  --debug-capture cdb `
+  --fail-on-debug-warnings
+```
+
+Attach to an existing client process:
+```powershell
+python .codex/skills/runtime-validation-runner-v2/scripts/cdb_capture.py `
+  --mode attach `
+  --process-name UnifiedProMax `
+  --scenario out/build/ninja-debug/runtime-validation-cdb/current-nav.yaml `
+  --config scripts/rva/config/runtime-validation.local.yaml
+```
+
+Launch the client under cdb:
+```powershell
+python .codex/skills/runtime-validation-runner-v2/scripts/cdb_capture.py `
+  --mode launch `
+  --exe out/build/ninja-debug/bin/UnifiedProMax.exe `
+  --scenario out/build/ninja-debug/runtime-validation-cdb/current-login.yaml `
+  --config scripts/rva/config/runtime-validation.local.yaml
+```
+
+The cdb wrapper writes `summary.json`, `cdb.log`, `cdb.err.log`, `runner.stdout.log`, and `runner.stderr.log` under `build/runtime-validation-cdb/<run-id>/` unless `--output-dir` is supplied.
+The wrapper returns failure when the scenario fails or when cdb warning patterns match, unless `--allow-warnings` is set.
+
 ## Outputs
 - `build/runtime-validation/<run-id>/result.json`
 - `build/runtime-validation/<run-id>/screenshots/`
 - `build/runtime-validation/<run-id>/captcha-debug/`
+- `build/runtime-validation-cdb/<run-id>/summary.json` when cdb capture is enabled.
+- `build/runtime-validation-cdb/<run-id>/cdb.log` and `cdb.err.log` when cdb capture is enabled.
 - JSON summary to stdout with:
   - `scenario_id`
   - `status`
@@ -100,6 +153,14 @@ python .claude/skills/runtime-validation-runner-v2/scripts/run.py `
   - `artifact_count`
   - `interface_error_count`
   - `error`
+- cdb wrapper JSON summary to stdout with:
+  - `scenario_id`
+  - `status`
+  - `runner_summary`
+  - `warning_count`
+  - `warnings`
+  - `cdb_log`
+  - `runner_stdout`
 
 ## Result Contract
 - `result.json` must contain:
