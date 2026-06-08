@@ -1,0 +1,35 @@
+id: TEMPLATE-LOGIN
+name: Generic login reachability template
+timeout_s: 45
+
+params:
+  username: ${USERNAME}
+  password: ${PASSWORD}
+  endpoint: ${ENDPOINT}
+
+steps:
+  - action: launch_app
+    exe: path/to/application.exe
+
+  - action: wait_for_window
+    title_pattern: ApplicationTitle
+    timeout_s: 20
+
+  - action: wait_for_control
+    name: app.login.username.input
+    timeout_s: 20
+
+  - action: fill_login_form
+    username_control: app.login.username.input
+    username: ${username}
+    password_control: app.login.password.input
+    password: ${password}
+    endpoint_control: app.login.endpoint.input
+    endpoint: ${endpoint}
+
+  - action: screenshot
+    tag: login-page
+
+assertions:
+  - type: control_visible
+    name: app.login.username.input

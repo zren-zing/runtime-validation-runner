@@ -1,0 +1,48 @@
+id: TEMPLATE-WORK
+name: Generic login plus captcha to work page template
+timeout_s: 90
+
+params:
+  username: ${USERNAME}
+  password: ${PASSWORD}
+  endpoint: ${ENDPOINT}
+
+steps:
+  - action: launch_app
+    exe: path/to/application.exe
+
+  - action: wait_for_window
+    title_pattern: ApplicationTitle
+    timeout_s: 20
+
+  - action: wait_for_control
+    name: app.login.username.input
+    timeout_s: 20
+
+  - action: fill_login_form
+    username_control: app.login.username.input
+    username: ${username}
+    password_control: app.login.password.input
+    password: ${password}
+    endpoint_control: app.login.endpoint.input
+    endpoint: ${endpoint}
+    submit_control: app.login.submit.button
+
+  - action: solve_captcha
+    background: app.captcha.background.image
+    piece: app.captcha.slider.piece
+    slider_track: app.captcha.slider.track
+    slider_handle: app.captcha.slider.handle
+    max_attempts: 3
+    timeout_s: 30
+
+  - action: wait_for_page
+    indicator_control: app.work.main.content
+    timeout_s: 30
+
+  - action: screenshot
+    tag: work-page
+
+assertions:
+  - type: control_visible
+    name: app.work.main.content
