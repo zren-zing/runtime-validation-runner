@@ -12,7 +12,14 @@ if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 from scripts.models import ScenarioDefinition, ScenarioStep
-from scripts.run import _build_run_dir, _collect_runtime_diagnostics, _normalize_step_paths, main
+from scripts.run import (
+    _build_driver,
+    _build_run_dir,
+    _build_stdout_summary,
+    _collect_runtime_diagnostics,
+    _normalize_step_paths,
+    main,
+)
 
 
 def test_normalize_step_paths_resolves_launch_app_exe_from_scenario_ancestor(tmp_path: Path) -> None:
@@ -94,6 +101,53 @@ def test_collect_runtime_diagnostics_reports_missing_log_sources(tmp_path: Path)
 
     assert diagnostics["status"] == "not-configured"
     assert diagnostics["missing_log_sources"] == [str((project_root / "logs" / "missing.log").resolve())]
+
+
+def test_build_stdout_summary_includes_debug_warning_count() -> None:
+    result = {
+        "status": "passed",
+        "artifacts": [],
+        "error": None,
+        "diagnostics": {
+            "interface_errors": [],
+            "debug_capture": {
+                "status": "configured",
+                "warning_count": 2,
+            },
+        },
+    }
+
+    summary = _build_stdout_summary(
+        scenario_id="RVA-CDB-001",
+        result=result,
+        result_path=Path("build/runtime-validation/result.json"),
+    )
+
+    assert summary["debug_warning_count"] == 2
+
+
+def test_build_driver_passes_cdb_capture_options(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeWindowsUIADriver:
+        def __init__(self, **kwargs) -> None:
+            captured.update(kwargs)
+
+    monkeypatch.setattr("scripts.run.platform.system", lambda: "Windows")
+    monkeypatch.setattr("scripts.run.WindowsUIADriver", FakeWindowsUIADriver)
+
+    driver = _build_driver(
+        debug_capture="cdb",
+        cdb_path="C:/debuggers/cdb.exe",
+        cdb_output_dir=tmp_path / "debug-capture",
+    )
+
+    assert isinstance(driver, FakeWindowsUIADriver)
+    assert captured == {
+        "debug_capture": "cdb",
+        "cdb_path": "C:/debuggers/cdb.exe",
+        "cdb_output_dir": tmp_path / "debug-capture",
+    }
 
 
 @pytest.mark.parametrize(

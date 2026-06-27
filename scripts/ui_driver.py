@@ -35,12 +35,25 @@ class UIDriver(ABC):
         """Find a control that both exists and is visibly rendered."""
 
     @abstractmethod
+    def find_visible_control_by_regex(
+        self,
+        pattern: str,
+        role: str | None = None,
+        timeout_s: float = 10.0,
+    ) -> Any:
+        """Find the first visible control whose stable anchor matches a regex."""
+
+    @abstractmethod
     def set_value(self, control: Any, text: str) -> bool:
         """Write text into an input control."""
 
     @abstractmethod
     def click(self, control: Any) -> bool:
         """Click the target control."""
+
+    @abstractmethod
+    def right_click(self, control: Any) -> bool:
+        """Right click the target control."""
 
     @abstractmethod
     def double_click(self, control: Any) -> bool:

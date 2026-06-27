@@ -38,6 +38,11 @@ class _FakeCOMError(Exception):
     pass
 
 
+class _FakeProcess:
+    def __init__(self, pid: int) -> None:
+        self.pid = pid
+
+
 class _FakeControl:
     def __init__(
         self,
@@ -206,6 +211,42 @@ def test_find_control_refreshes_cached_window_before_searching_new_popup_anchor(
 
     assert match is popup_anchor
     assert driver._window is refreshed_window
+
+
+def test_find_window_does_not_filter_by_cdb_process_when_debug_capture_enabled() -> None:
+    cdb_process = _FakeProcess(pid=100)
+    app_window = _FakeControl(name="UnifiedProMax", control_type="WindowControl")
+    app_window.ProcessId = 200
+    driver = WindowsUIADriver.__new__(WindowsUIADriver)
+    driver._process = cdb_process
+    driver._debug_capture = "cdb"
+    driver._iter_top_level_windows = lambda: [app_window]
+
+    match = driver._find_window("UnifiedProMax")
+
+    assert match is app_window
+
+
+def test_collect_debug_capture_diagnostics_reads_cdb_logs(tmp_path: Path) -> None:
+    cdb_log = tmp_path / "cdb.log"
+    cdb_err = tmp_path / "cdb.err.log"
+    cdb_log.write_text(
+        "qrc:/qt/qml/Example.qml:1: TypeError: Cannot read property 'x' of null\n",
+        encoding="utf-8",
+    )
+    cdb_err.write_text("", encoding="utf-8")
+    driver = WindowsUIADriver.__new__(WindowsUIADriver)
+    driver._debug_capture = "cdb"
+    driver._cdb_stdout_path = cdb_log
+    driver._cdb_stderr_path = cdb_err
+
+    diagnostics = driver.collect_debug_capture_diagnostics()
+
+    assert diagnostics["status"] == "configured"
+    assert diagnostics["warning_count"] == 1
+    assert diagnostics["warnings"] == [
+        "qrc:/qt/qml/Example.qml:1: TypeError: Cannot read property 'x' of null"
+    ]
 
 
 def test_find_control_replaces_stale_cached_window_before_tree_walk() -> None:

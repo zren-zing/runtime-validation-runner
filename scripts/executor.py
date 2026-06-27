@@ -4,7 +4,7 @@ from pathlib import Path
 import platform
 import sys
 import time
-from typing import Any
+from typing import Any, Callable
 
 if __package__:
     from .captcha_solver import (
@@ -85,6 +85,47 @@ def _require_visible_control(
     if control is None:
         raise LookupError(f"visible control not found: {name}")
     return control
+
+
+def _require_visible_control_by_regex(
+    *,
+    driver: UIDriver,
+    pattern: str,
+    role: str | None = None,
+    timeout_s: float = 10.0,
+) -> Any:
+    """Require a visible control whose AutomationId or Name matches a regex."""
+
+    control = driver.find_visible_control_by_regex(
+        pattern=pattern,
+        role=role,
+        timeout_s=timeout_s,
+    )
+    if control is None:
+        raise LookupError(f"visible control not found by regex: {pattern}")
+    return control
+
+
+def _click_with_requery(
+    *,
+    resolver: Callable[[], Any],
+    clicker: Callable[[Any], bool],
+    description: str,
+    attempts: int = 3,
+) -> bool:
+    """Retry transient UIA click failures by resolving the target again."""
+
+    last_error: Exception | None = None
+    for attempt in range(attempts):
+        control = resolver()
+        try:
+            return clicker(control)
+        except Exception as exc:
+            last_error = exc
+            if attempt + 1 >= attempts:
+                break
+            time.sleep(0.2)
+    raise RuntimeError(f"failed to click {description}") from last_error
 
 
 def _build_artifact_record(
@@ -197,6 +238,34 @@ def _handle_wait_for_control(
     }
 
 
+def _handle_wait_for_control_regex(
+    *,
+    index: int,
+    step: ScenarioStep,
+    driver: UIDriver,
+) -> dict[str, object]:
+    """Wait for a visible control selected by dynamic anchor regex."""
+
+    pattern = str(_require_param(step, "pattern"))
+    role = step.params.get("role")
+    role_text = None if role is None else str(role)
+    timeout_s = float(step.params.get("timeout_s", 10.0))
+    control = _require_visible_control_by_regex(
+        driver=driver,
+        pattern=pattern,
+        role=role_text,
+        timeout_s=timeout_s,
+    )
+    return {
+        "index": index,
+        "action": step.action,
+        "status": "passed",
+        "pattern": pattern,
+        "resolved_control": str(getattr(control, "AutomationId", "") or getattr(control, "Name", "") or ""),
+        "timeout_s": timeout_s,
+    }
+
+
 def _handle_click_control(
     *,
     index: int,
@@ -210,13 +279,14 @@ def _handle_click_control(
     role_text = None if role is None else str(role)
     timeout_s = float(step.params.get("timeout_s", 10.0))
     optional = bool(step.params.get("optional", False))
-    control = (
-        driver.find_visible_control(name=name, role=role_text, timeout_s=timeout_s)
-        if optional
-        else _require_visible_control(
+    def resolve_control() -> Any:
+        if optional:
+            return driver.find_visible_control(name=name, role=role_text, timeout_s=timeout_s)
+        return _require_visible_control(
             driver=driver, name=name, role=role_text, timeout_s=timeout_s
         )
-    )
+
+    control = resolve_control()
     if control is None:
         return {
             "index": index,
@@ -227,7 +297,11 @@ def _handle_click_control(
             "clicked": False,
             "timeout_s": timeout_s,
         }
-    if not driver.click(control):
+    if not _click_with_requery(
+        resolver=resolve_control,
+        clicker=driver.click,
+        description=f"control: {name}",
+    ):
         raise RuntimeError(f"failed to click control: {name}")
     return {
         "index": index,
@@ -235,6 +309,75 @@ def _handle_click_control(
         "status": "passed",
         "control": name,
         "clicked": True,
+        "timeout_s": timeout_s,
+    }
+
+
+def _handle_right_click_control(
+    *,
+    index: int,
+    step: ScenarioStep,
+    driver: UIDriver,
+) -> dict[str, object]:
+    """Right click a resolved control by exact selector."""
+
+    name = str(_require_param(step, "name"))
+    role = step.params.get("role")
+    role_text = None if role is None else str(role)
+    timeout_s = float(step.params.get("timeout_s", 10.0))
+    def resolve_control() -> Any:
+        return _require_visible_control(
+            driver=driver, name=name, role=role_text, timeout_s=timeout_s
+        )
+
+    if not _click_with_requery(
+        resolver=resolve_control,
+        clicker=driver.right_click,
+        description=f"control: {name}",
+    ):
+        raise RuntimeError(f"failed to right click control: {name}")
+    return {
+        "index": index,
+        "action": step.action,
+        "status": "passed",
+        "control": name,
+        "timeout_s": timeout_s,
+    }
+
+
+def _handle_right_click_control_regex(
+    *,
+    index: int,
+    step: ScenarioStep,
+    driver: UIDriver,
+) -> dict[str, object]:
+    """Right click a visible control selected by dynamic anchor regex."""
+
+    pattern = str(_require_param(step, "pattern"))
+    role = step.params.get("role")
+    role_text = None if role is None else str(role)
+    timeout_s = float(step.params.get("timeout_s", 10.0))
+    def resolve_control() -> Any:
+        return _require_visible_control_by_regex(
+            driver=driver,
+            pattern=pattern,
+            role=role_text,
+            timeout_s=timeout_s,
+        )
+
+    control = resolve_control()
+    if not _click_with_requery(
+        resolver=resolve_control,
+        clicker=driver.right_click,
+        description=f"control regex: {pattern}",
+    ):
+        raise RuntimeError(f"failed to right click control by regex: {pattern}")
+    return {
+        "index": index,
+        "action": step.action,
+        "status": "passed",
+        "pattern": pattern,
+        "resolved_control": str(getattr(control, "AutomationId", "") or getattr(control, "Name", "") or ""),
         "timeout_s": timeout_s,
     }
 
@@ -251,10 +394,16 @@ def _handle_double_click_control(
     role = step.params.get("role")
     role_text = None if role is None else str(role)
     timeout_s = float(step.params.get("timeout_s", 10.0))
-    control = _require_visible_control(
-        driver=driver, name=name, role=role_text, timeout_s=timeout_s
-    )
-    if not driver.double_click(control):
+    def resolve_control() -> Any:
+        return _require_visible_control(
+            driver=driver, name=name, role=role_text, timeout_s=timeout_s
+        )
+
+    if not _click_with_requery(
+        resolver=resolve_control,
+        clicker=driver.double_click,
+        description=f"control: {name}",
+    ):
         raise RuntimeError(f"failed to double click control: {name}")
     return {
         "index": index,
@@ -679,10 +828,16 @@ def _handle_solve_captcha(
         raise ValueError("solve_captcha.max_attempts must be greater than 0")
 
     background_probe = None
+    last_probe_error: Exception | None = None
     if optional and success_control:
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
-            ready_control = driver.find_visible_control(name=success_control, timeout_s=0.5)
+            try:
+                ready_control = driver.find_visible_control(name=success_control, timeout_s=0.5)
+            except Exception as exc:
+                last_probe_error = exc
+                time.sleep(0.2)
+                continue
             if ready_control is not None:
                 return {
                     "index": index,
@@ -691,7 +846,12 @@ def _handle_solve_captcha(
                     "solver": "skipped-page-ready",
                     "optional": True,
                 }
-            background_probe = driver.find_control(name=background_name, timeout_s=0.5)
+            try:
+                background_probe = driver.find_control(name=background_name, timeout_s=0.5)
+            except Exception as exc:
+                last_probe_error = exc
+                time.sleep(0.2)
+                continue
             if background_probe is not None:
                 break
     else:
@@ -699,7 +859,11 @@ def _handle_solve_captcha(
 
     if background_probe is None:
         if optional and success_control:
-            ready_control = driver.find_visible_control(name=success_control, timeout_s=1.0)
+            try:
+                ready_control = driver.find_visible_control(name=success_control, timeout_s=1.0)
+            except Exception as exc:
+                last_probe_error = exc
+                ready_control = None
             if ready_control is not None:
                 return {
                     "index": index,
@@ -708,6 +872,8 @@ def _handle_solve_captcha(
                     "solver": "skipped-page-ready",
                     "optional": True,
                 }
+        if last_probe_error is not None:
+            raise last_probe_error
         raise LookupError(f"control not found: {background_name}")
 
     for attempt in range(1, max_attempts + 1):
@@ -1041,8 +1207,23 @@ def run_scenario(
             if step.action == "wait_for_control":
                 step_results.append(_handle_wait_for_control(index=index, step=step, driver=driver))
                 continue
+            if step.action == "wait_for_control_regex":
+                step_results.append(
+                    _handle_wait_for_control_regex(index=index, step=step, driver=driver)
+                )
+                continue
             if step.action == "click_control":
                 step_results.append(_handle_click_control(index=index, step=step, driver=driver))
+                continue
+            if step.action == "right_click_control":
+                step_results.append(
+                    _handle_right_click_control(index=index, step=step, driver=driver)
+                )
+                continue
+            if step.action == "right_click_control_regex":
+                step_results.append(
+                    _handle_right_click_control_regex(index=index, step=step, driver=driver)
+                )
                 continue
             if step.action == "double_click_control":
                 step_results.append(

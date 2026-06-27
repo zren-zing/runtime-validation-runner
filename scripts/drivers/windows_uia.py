@@ -12,11 +12,13 @@ from typing import Any
 from PIL import Image
 
 if __package__ and "." in __package__:
+    from ..cdb_capture import DEFAULT_WARNING_PATTERNS, build_cdb_launch_command, collect_warning_matches, resolve_cdb_path
     from ..ui_driver import UIDriver
 else:
     scripts_dir = Path(__file__).resolve().parents[1]
     if str(scripts_dir) not in sys.path:
         sys.path.insert(0, str(scripts_dir))
+    from cdb_capture import DEFAULT_WARNING_PATTERNS, build_cdb_launch_command, collect_warning_matches, resolve_cdb_path
     from ui_driver import UIDriver
 
 try:
@@ -71,11 +73,14 @@ WM_MOUSEMOVE = 0x0200
 WM_LBUTTONDOWN = 0x0201
 WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
+WM_RBUTTONDOWN = 0x0204
+WM_RBUTTONUP = 0x0205
 WM_MOUSEWHEEL = 0x020A
 WM_CHAR = 0x0102
 WM_KEYDOWN = 0x0100
 WM_KEYUP = 0x0101
 MK_LBUTTON = 0x0001
+MK_RBUTTON = 0x0002
 PW_RENDERFULLCONTENT = 0x00000002
 BI_RGB = 0
 WHEEL_DELTA = 120
@@ -124,16 +129,31 @@ EXACT_ACCESSIBLE_NAMES: dict[str, str] = {
 class WindowsUIADriver(UIDriver):
     """Minimal Windows UIA driver with exact anchor matching only."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        debug_capture: str = "none",
+        cdb_path: str | Path | None = None,
+        cdb_output_dir: str | Path | None = None,
+    ) -> None:
         if auto is None:
             raise RuntimeError(
                 "uiautomation is required for the Windows UIA driver. "
                 "Install dependencies from .claude/skills/runtime-validation-runner-v2/requirements.txt first."
             )
+        if debug_capture not in {"none", "cdb"}:
+            raise ValueError(f"unsupported debug_capture: {debug_capture}")
         self._process: subprocess.Popen[str] | None = None
         self._window: Any | None = None
         self._window_title_pattern: str = ""
         self._last_capture_scope: str = "window"
+        self._debug_capture = debug_capture
+        self._cdb_path = None if cdb_path in (None, "") else resolve_cdb_path(str(cdb_path))
+        self._cdb_output_dir = None if cdb_output_dir in (None, "") else Path(cdb_output_dir).expanduser().resolve()
+        self._cdb_stdout_path: Path | None = None
+        self._cdb_stderr_path: Path | None = None
+        self._cdb_stdout_handle: Any | None = None
+        self._cdb_stderr_handle: Any | None = None
 
     def launch_app(self, exe_path: str, args: list[str] | None = None) -> int:
         """Launch the target application and store the process handle."""
@@ -142,8 +162,28 @@ class WindowsUIADriver(UIDriver):
         if not resolved_exe.is_file():
             raise FileNotFoundError(f"application executable not found: {resolved_exe}")
 
-        command = [str(resolved_exe), *(args or [])]
-        self._process = subprocess.Popen(command, cwd=str(resolved_exe.parent))
+        if self._debug_capture == "cdb":
+            output_dir = self._cdb_output_dir or (resolved_exe.parent / "runtime-validation-cdb")
+            output_dir.mkdir(parents=True, exist_ok=True)
+            self._cdb_stdout_path = output_dir / "cdb.log"
+            self._cdb_stderr_path = output_dir / "cdb.err.log"
+            self._cdb_stdout_handle = self._cdb_stdout_path.open("w", encoding="utf-8", errors="ignore")
+            self._cdb_stderr_handle = self._cdb_stderr_path.open("w", encoding="utf-8", errors="ignore")
+            command = build_cdb_launch_command(
+                self._cdb_path or resolve_cdb_path(None),
+                resolved_exe,
+                args or [],
+            )
+            self._process = subprocess.Popen(
+                command,
+                cwd=str(resolved_exe.parent),
+                stdout=self._cdb_stdout_handle,
+                stderr=self._cdb_stderr_handle,
+                text=True,
+            )
+        else:
+            command = [str(resolved_exe), *(args or [])]
+            self._process = subprocess.Popen(command, cwd=str(resolved_exe.parent))
         self._window = None
         self._window_title_pattern = ""
         return int(self._process.pid)
@@ -208,6 +248,24 @@ class WindowsUIADriver(UIDriver):
             time.sleep(0.2)
         return None
 
+    def find_visible_control_by_regex(
+        self,
+        pattern: str,
+        role: str | None = None,
+        timeout_s: float = 10.0,
+    ) -> Any:
+        """Find a visible control by regex against AutomationId, then Name."""
+
+        compiled = re.compile(pattern)
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            for root in self._iter_search_roots():
+                match = self._walk_for_selector_regex(root, pattern=compiled, role=role)
+                if match is not None:
+                    return match
+            time.sleep(0.2)
+        return None
+
     def is_control_visible(self, control: Any) -> bool:
         """Treat a control as visible only when it is onscreen and has area."""
 
@@ -269,6 +327,12 @@ class WindowsUIADriver(UIDriver):
                 pass
 
         self._post_mouse_click(control, double=False)
+        return True
+
+    def right_click(self, control: Any) -> bool:
+        """Perform a window-scoped right click on the target control."""
+
+        self._post_mouse_click(control, double=False, right_button=True)
         return True
 
     def double_click(self, control: Any) -> bool:
@@ -458,9 +522,7 @@ class WindowsUIADriver(UIDriver):
     def close(self) -> None:
         """Terminate the launched child process when the run finishes."""
 
-        if self._process is None:
-            return
-        if self._process.poll() is None:
+        if self._process is not None and self._process.poll() is None:
             self._process.terminate()
             try:
                 self._process.wait(timeout=5)
@@ -470,16 +532,55 @@ class WindowsUIADriver(UIDriver):
         self._process = None
         self._window = None
         self._window_title_pattern = ""
+        if self._cdb_stdout_handle is not None:
+            self._cdb_stdout_handle.close()
+            self._cdb_stdout_handle = None
+        if self._cdb_stderr_handle is not None:
+            self._cdb_stderr_handle.close()
+            self._cdb_stderr_handle = None
+
+    def collect_debug_capture_diagnostics(
+        self,
+        warning_patterns: list[str] | None = None,
+    ) -> dict[str, object]:
+        """Collect cdb output diagnostics after the scenario run."""
+
+        if self._debug_capture != "cdb":
+            return {"status": "disabled"}
+        patterns = [*DEFAULT_WARNING_PATTERNS, *(warning_patterns or [])]
+        log_paths = [
+            path
+            for path in [self._cdb_stdout_path, self._cdb_stderr_path]
+            if path is not None
+        ]
+        warnings = collect_warning_matches(log_paths, patterns)
+        return {
+            "status": "configured",
+            "warning_count": len(warnings),
+            "warnings": warnings,
+            "cdb_log": None if self._cdb_stdout_path is None else str(self._cdb_stdout_path),
+            "cdb_error_log": None if self._cdb_stderr_path is None else str(self._cdb_stderr_path),
+        }
 
     def _find_window(self, title_pattern: str) -> Any | None:
         """Find a top-level window, filtering by current process when possible."""
 
-        process_id = self._process.pid if self._process is not None else None
+        process_id = (
+            None
+            if getattr(self, "_debug_capture", "none") == "cdb"
+            else self._process.pid if self._process is not None else None
+        )
         for control in self._iter_top_level_windows():
-            control_process_id = getattr(control, "ProcessId", None)
+            try:
+                control_process_id = getattr(control, "ProcessId", None)
+            except Exception:
+                continue
             if process_id is not None and control_process_id != process_id:
                 continue
-            control_name = str(getattr(control, "Name", "") or "")
+            try:
+                control_name = str(getattr(control, "Name", "") or "")
+            except Exception:
+                continue
             if not title_pattern or _matches_title(control_name, title_pattern):
                 return control
         return None
@@ -491,12 +592,18 @@ class WindowsUIADriver(UIDriver):
         children = getattr(root, "GetChildren", None)
         if not callable(children):
             return []
-        return list(children())
+        try:
+            return list(children())
+        except Exception:
+            return []
 
     def _iter_search_roots(self) -> list[Any]:
         """Search within the located window first, else all top-level windows."""
 
-        window = self._refresh_window_root()
+        try:
+            window = self._refresh_window_root()
+        except Exception:
+            window = None
         if window is not None:
             return [window]
         return self._iter_top_level_windows()
@@ -505,7 +612,10 @@ class WindowsUIADriver(UIDriver):
         """Re-resolve the current window so later UIA walks do not use stale roots."""
 
         title_pattern = self._window_title_pattern if self._window_title_pattern else ""
-        window = self._find_window(title_pattern)
+        try:
+            window = self._find_window(title_pattern)
+        except Exception:
+            window = None
         if window is not None:
             self._window = window
         return window
@@ -611,18 +721,21 @@ class WindowsUIADriver(UIDriver):
                 f"PostMessageW failed for hwnd={hwnd}, message=0x{message:04X}, x={point.x}, y={point.y}"
             )
 
-    def _post_mouse_click(self, control: Any, *, double: bool) -> None:
+    def _post_mouse_click(self, control: Any, *, double: bool, right_button: bool = False) -> None:
         """Post window-scoped click messages at the control center."""
 
         left, top, right, bottom = self.get_bounds(control)
         center_x = left + ((right - left) // 2)
         center_y = top + ((bottom - top) // 2)
         hwnd = self._resolve_window_handle(control)
+        down_message = WM_RBUTTONDOWN if right_button else WM_LBUTTONDOWN
+        up_message = WM_RBUTTONUP if right_button else WM_LBUTTONUP
+        button_state = MK_RBUTTON if right_button else MK_LBUTTON
         self._post_mouse_message(hwnd=hwnd, message=WM_MOUSEMOVE, x=center_x, y=center_y, w_param=0)
         self._post_mouse_message(
-            hwnd=hwnd, message=WM_LBUTTONDOWN, x=center_x, y=center_y, w_param=MK_LBUTTON
+            hwnd=hwnd, message=down_message, x=center_x, y=center_y, w_param=button_state
         )
-        self._post_mouse_message(hwnd=hwnd, message=WM_LBUTTONUP, x=center_x, y=center_y, w_param=0)
+        self._post_mouse_message(hwnd=hwnd, message=up_message, x=center_x, y=center_y, w_param=0)
         if double:
             self._post_mouse_message(
                 hwnd=hwnd, message=WM_LBUTTONDBLCLK, x=center_x, y=center_y, w_param=MK_LBUTTON
@@ -683,18 +796,58 @@ class WindowsUIADriver(UIDriver):
         queue: deque[Any] = deque([root])
         while queue:
             control = queue.popleft()
-            if _matches_control(
-                control=control,
-                selector=selector,
-                field_name=field_name,
-                role=role,
-            ):
-                if require_visible and not self.is_control_visible(control):
+            try:
+                matched = _matches_control(
+                    control=control,
+                    selector=selector,
+                    field_name=field_name,
+                    role=role,
+                )
+            except Exception:
+                matched = False
+            if matched:
+                try:
+                    if require_visible and not self.is_control_visible(control):
+                        continue
+                except Exception:
                     continue
                 return control
             children = getattr(control, "GetChildren", None)
             if callable(children):
-                queue.extend(children())
+                try:
+                    queue.extend(children())
+                except Exception:
+                    continue
+        return None
+
+    def _walk_for_selector_regex(
+        self,
+        root: Any,
+        *,
+        pattern: re.Pattern[str],
+        role: str | None,
+    ) -> Any | None:
+        """Traverse the control tree and match dynamic anchors with a regex."""
+
+        queue: deque[Any] = deque([root])
+        while queue:
+            control = queue.popleft()
+            try:
+                matched = _matches_control_regex(control=control, pattern=pattern, role=role)
+            except Exception:
+                matched = False
+            if matched:
+                try:
+                    if self.is_control_visible(control):
+                        return control
+                except Exception:
+                    continue
+            children = getattr(control, "GetChildren", None)
+            if callable(children):
+                try:
+                    queue.extend(children())
+                except Exception:
+                    continue
         return None
 
 
@@ -735,6 +888,24 @@ def _matches_control(
     if selector != control_value:
         return False
     return _matches_role(control_role, role)
+
+
+def _matches_control_regex(
+    control: Any,
+    *,
+    pattern: re.Pattern[str],
+    role: str | None,
+) -> bool:
+    """Match AutomationId first, then Name, with optional role filtering."""
+
+    control_role = str(getattr(control, "ControlTypeName", "") or "")
+    if not _matches_role(control_role, role):
+        return False
+    automation_id = str(getattr(control, "AutomationId", "") or "")
+    if pattern.search(automation_id):
+        return True
+    name = str(getattr(control, "Name", "") or "")
+    return bool(pattern.search(name))
 
 
 def _matches_role(control_role: str, role: str | None) -> bool:
