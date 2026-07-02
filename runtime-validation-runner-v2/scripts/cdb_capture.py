@@ -179,7 +179,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", help="Runtime validation config YAML or JSON path.")
     parser.add_argument("--mode", choices=["attach", "launch"], default="attach")
     parser.add_argument("--pid", type=int, help="Process id for attach mode.")
-    parser.add_argument("--process-name", default="UnifiedProMax", help="Process image name for attach mode.")
+    parser.add_argument("--process-name", help="Process image name for attach mode.")
     parser.add_argument("--exe", help="Executable path for launch mode.")
     parser.add_argument("--app-arg", action="append", default=[], help="Argument passed to the launched app.")
     parser.add_argument("--cdb-path", help="Explicit cdb.exe path.")
@@ -229,6 +229,8 @@ def main() -> int:
     summary_path = output_dir / "summary.json"
 
     if args.mode == "attach":
+        if args.pid is None and not args.process_name:
+            raise ValueError("--pid or --process-name is required in attach mode")
         target_pid = args.pid if args.pid is not None else find_pid_by_process_name(args.process_name)
         cdb_command = build_cdb_attach_command(cdb_path, target_pid)
     else:

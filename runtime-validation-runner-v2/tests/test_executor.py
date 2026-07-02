@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import sys
 from pathlib import Path
@@ -7,11 +7,18 @@ import pytest
 
 
 SKILL_ROOT = Path(__file__).resolve().parents[1]
-if str(SKILL_ROOT) not in sys.path:
-    sys.path.insert(0, str(SKILL_ROOT))
-
-from scripts.executor import run_scenario
+REPO_ROOT = SKILL_ROOT.parent
+for module_name in list(sys.modules):
+    if module_name == "scripts" or module_name.startswith("scripts."):
+        del sys.modules[module_name]
+for skill_name in ("client-automation-testing", "client-automation-mapper", "runtime-validation-runner-v2"):
+    skill_path = str(REPO_ROOT / skill_name)
+    sys.path[:] = [path for path in sys.path if path != skill_path]
+sys.path.insert(0, str(SKILL_ROOT))
+import scripts.executor as executor_module
 from scripts.models import ScenarioDefinition, ScenarioStep
+
+run_scenario = executor_module.run_scenario
 
 
 class FakeDriver:
@@ -142,7 +149,6 @@ class _ClickErrorDriver(FakeDriver):
 
 
 def test_scale_captcha_offset_maps_background_delta_into_track_drag_span() -> None:
-    import scripts.executor as executor_module
 
     drag_offset = executor_module._scale_captcha_offset(
         target_x=154,
@@ -157,7 +163,6 @@ def test_scale_captcha_offset_maps_background_delta_into_track_drag_span() -> No
 
 
 def test_captcha_attempt_adjustment_scales_retry_step_for_wide_drag_span() -> None:
-    import scripts.executor as executor_module
 
     adjusted_offset = executor_module._apply_captcha_attempt_adjustment(
         base_offset=240,
@@ -260,10 +265,10 @@ def test_executor_runs_login_reachability_steps_and_assertions(tmp_path: Path) -
         name="login reachability",
         timeout_s=45,
         steps=[
-            ScenarioStep(action="launch_app", params={"exe": "build/bin/UnifiedProMax.exe"}),
+            ScenarioStep(action="launch_app", params={"exe": "build/bin/ClientApp.exe"}),
             ScenarioStep(
                 action="wait_for_window",
-                params={"title_pattern": "UnifiedProMax", "timeout_s": 5},
+                params={"title_pattern": "ClientApp", "timeout_s": 5},
             ),
             ScenarioStep(
                 action="wait_for_control",
@@ -291,7 +296,7 @@ def test_executor_runs_login_reachability_steps_and_assertions(tmp_path: Path) -
     result = run_scenario(scenario, driver, tmp_path / "run-001")
 
     assert result["status"] == "passed"
-    assert driver.launched == [("build/bin/UnifiedProMax.exe", [])]
+    assert driver.launched == [("build/bin/ClientApp.exe", [])]
     assert driver.values == {
         "username-control": "demo",
         "password-control": "demo",
@@ -391,7 +396,6 @@ def test_executor_solves_captcha_and_reaches_work_page(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    import scripts.executor as executor_module
 
     solution = executor_module.CaptchaTargetSolution(
         visible_piece_x=8,
@@ -458,7 +462,6 @@ def test_executor_marks_solve_captcha_failed_when_captcha_still_visible_after_dr
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    import scripts.executor as executor_module
 
     solution = executor_module.CaptchaTargetSolution(
         visible_piece_x=8,
@@ -503,7 +506,6 @@ def test_executor_accepts_optional_captcha_when_success_control_appears_after_dr
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    import scripts.executor as executor_module
 
     solution = executor_module.CaptchaTargetSolution(
         visible_piece_x=8,
@@ -551,7 +553,6 @@ def test_executor_prefers_second_offset_factor_on_followup_attempt(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    import scripts.executor as executor_module
 
     solution = executor_module.CaptchaTargetSolution(
         visible_piece_x=8,
@@ -600,7 +601,6 @@ def test_executor_prefers_slightly_larger_first_attempt_for_long_captcha_travel(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    import scripts.executor as executor_module
 
     solution = executor_module.CaptchaTargetSolution(
         visible_piece_x=10,
@@ -647,7 +647,6 @@ def test_executor_keeps_captcha_debug_artifacts_on_solver_failure(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    import scripts.executor as executor_module
 
     monkeypatch.setattr(executor_module, "locate_captcha_target_opencv", lambda background_path, piece_path: None)
     monkeypatch.setattr(executor_module, "solve_captcha_ai", lambda background_path, piece_path: None)
@@ -860,8 +859,10 @@ def test_executor_normalizes_platform_value(monkeypatch: pytest.MonkeyPatch, tmp
         steps=[],
     )
 
-    monkeypatch.setattr("scripts.executor.platform.system", lambda: raw_name)
+    monkeypatch.setattr(executor_module.platform, "system", lambda: raw_name)
 
     result = run_scenario(scenario, FakeDriver(), tmp_path / "run-001")
 
     assert result["platform"] == expected
+
+

@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import sys
 from pathlib import Path
@@ -8,10 +8,17 @@ from PIL import Image
 
 
 SKILL_ROOT = Path(__file__).resolve().parents[1]
-if str(SKILL_ROOT) not in sys.path:
-    sys.path.insert(0, str(SKILL_ROOT))
+REPO_ROOT = SKILL_ROOT.parent
+for module_name in list(sys.modules):
+    if module_name == "scripts" or module_name.startswith("scripts."):
+        del sys.modules[module_name]
+for skill_name in ("client-automation-testing", "client-automation-mapper", "runtime-validation-runner-v2"):
+    skill_path = str(REPO_ROOT / skill_name)
+    sys.path[:] = [path for path in sys.path if path != skill_path]
+sys.path.insert(0, str(SKILL_ROOT))
+import scripts.drivers.windows_uia as windows_uia_module
 
-from scripts.drivers.windows_uia import WindowsUIADriver
+WindowsUIADriver = windows_uia_module.WindowsUIADriver
 
 
 class _FakeRectangle:
@@ -203,7 +210,7 @@ def test_find_control_refreshes_cached_window_before_searching_new_popup_anchor(
     )
     driver = WindowsUIADriver.__new__(WindowsUIADriver)
     driver._window = stale_window
-    driver._window_title_pattern = "UnifiedProMax"
+    driver._window_title_pattern = "ClientApp"
     driver._process = None
     driver._find_window = lambda title_pattern: refreshed_window
 
@@ -215,14 +222,14 @@ def test_find_control_refreshes_cached_window_before_searching_new_popup_anchor(
 
 def test_find_window_does_not_filter_by_cdb_process_when_debug_capture_enabled() -> None:
     cdb_process = _FakeProcess(pid=100)
-    app_window = _FakeControl(name="UnifiedProMax", control_type="WindowControl")
+    app_window = _FakeControl(name="ClientApp", control_type="WindowControl")
     app_window.ProcessId = 200
     driver = WindowsUIADriver.__new__(WindowsUIADriver)
     driver._process = cdb_process
     driver._debug_capture = "cdb"
     driver._iter_top_level_windows = lambda: [app_window]
 
-    match = driver._find_window("UnifiedProMax")
+    match = driver._find_window("ClientApp")
 
     assert match is app_window
 
@@ -267,7 +274,7 @@ def test_find_control_replaces_stale_cached_window_before_tree_walk() -> None:
     )
     driver = WindowsUIADriver.__new__(WindowsUIADriver)
     driver._window = stale_window
-    driver._window_title_pattern = "UnifiedProMax"
+    driver._window_title_pattern = "ClientApp"
     driver._process = None
     driver._find_window = lambda title_pattern: refreshed_window
 
@@ -285,7 +292,7 @@ def test_find_visible_control_rejects_offscreen_match() -> None:
     )
     driver = WindowsUIADriver.__new__(WindowsUIADriver)
     driver._window = offscreen_anchor
-    driver._window_title_pattern = "UnifiedProMax"
+    driver._window_title_pattern = "ClientApp"
     driver._process = None
     driver._find_window = lambda title_pattern: offscreen_anchor
 
@@ -303,7 +310,7 @@ def test_find_visible_control_rejects_zero_sized_bounds() -> None:
     )
     driver = WindowsUIADriver.__new__(WindowsUIADriver)
     driver._window = zero_bounds_anchor
-    driver._window_title_pattern = "UnifiedProMax"
+    driver._window_title_pattern = "ClientApp"
     driver._process = None
     driver._find_window = lambda title_pattern: zero_bounds_anchor
 
@@ -322,7 +329,7 @@ def test_find_visible_control_accepts_visible_match() -> None:
     )
     driver = WindowsUIADriver.__new__(WindowsUIADriver)
     driver._window = visible_anchor
-    driver._window_title_pattern = "UnifiedProMax"
+    driver._window_title_pattern = "ClientApp"
     driver._process = None
     driver._find_window = lambda title_pattern: visible_anchor
 
@@ -362,7 +369,7 @@ def test_click_posts_window_messages_when_invoke_pattern_is_unavailable(
     driver._window = _FakeWindow()
     driver._process = None
     fake_user32 = _FakeUser32()
-    monkeypatch.setattr("scripts.drivers.windows_uia._USER32", fake_user32)
+    monkeypatch.setattr(windows_uia_module, "_USER32", fake_user32)
 
     assert driver.click(control)
 
@@ -380,7 +387,7 @@ def test_drag_by_offset_posts_window_messages_without_moving_real_cursor(
     driver._process = None
     fake_user32 = _FakeUser32()
 
-    monkeypatch.setattr("scripts.drivers.windows_uia._USER32", fake_user32)
+    monkeypatch.setattr(windows_uia_module, "_USER32", fake_user32)
 
     control = _FakeControl(
         automation_id="captcha.slider.handle",
@@ -399,3 +406,5 @@ def test_drag_by_offset_posts_window_messages_without_moving_real_cursor(
     assert message_events[0][2] == 0x0200
     assert message_events[1][2] == 0x0201
     assert message_events[-1][2] == 0x0202
+
+

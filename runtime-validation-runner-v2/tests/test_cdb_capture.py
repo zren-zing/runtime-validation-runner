@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from pathlib import Path
 import subprocess
@@ -6,9 +6,14 @@ import sys
 
 
 SKILL_ROOT = Path(__file__).resolve().parents[1]
-if str(SKILL_ROOT) not in sys.path:
-    sys.path.insert(0, str(SKILL_ROOT))
-
+REPO_ROOT = SKILL_ROOT.parent
+for module_name in list(sys.modules):
+    if module_name == "scripts" or module_name.startswith("scripts."):
+        del sys.modules[module_name]
+for skill_name in ("client-automation-testing", "client-automation-mapper", "runtime-validation-runner-v2"):
+    skill_path = str(REPO_ROOT / skill_name)
+    sys.path[:] = [path for path in sys.path if path != skill_path]
+sys.path.insert(0, str(SKILL_ROOT))
 from scripts.cdb_capture import (
     build_cdb_attach_command,
     build_cdb_launch_command,
@@ -28,7 +33,7 @@ def test_build_cdb_attach_command_uses_process_id_and_go_command() -> None:
 
 def test_build_cdb_launch_command_enables_initial_breakpoint_bypass() -> None:
     cdb_path = Path("C:/debuggers/cdb.exe")
-    exe_path = Path("E:/build/bin/UnifiedProMax.exe")
+    exe_path = Path("E:/build/bin/ClientApp.exe")
 
     command = build_cdb_launch_command(cdb_path, exe_path, ["--profile", "debug"])
 
@@ -37,7 +42,7 @@ def test_build_cdb_launch_command_enables_initial_breakpoint_bypass() -> None:
         "-o",
         "-g",
         "-G",
-        "E:\\build\\bin\\UnifiedProMax.exe",
+        "E:\\build\\bin\\ClientApp.exe",
         "--profile",
         "debug",
     ]
@@ -46,18 +51,18 @@ def test_build_cdb_launch_command_enables_initial_breakpoint_bypass() -> None:
 def test_build_runner_command_includes_optional_config() -> None:
     command = build_runner_command(
         python_executable=Path("C:/Python/python.exe"),
-        run_script=Path("E:/repo/.codex/skills/runtime-validation-runner-v2/scripts/run.py"),
-        scenario_path=Path("E:/repo/scripts/rva/scenarios/RVA-WORK-001.yaml"),
-        config_path=Path("E:/repo/scripts/rva/config/runtime-validation.local.yaml"),
+        run_script=Path("E:/repo/runtime-validation-runner-v2/scripts/run.py"),
+        scenario_path=Path("E:/repo/automation/scenarios/work.yaml"),
+        config_path=Path("E:/repo/automation/runtime.local.yaml"),
     )
 
     assert command == [
         "C:\\Python\\python.exe",
-        "E:\\repo\\.codex\\skills\\runtime-validation-runner-v2\\scripts\\run.py",
+        "E:\\repo\\runtime-validation-runner-v2\\scripts\\run.py",
         "--scenario",
-        "E:\\repo\\scripts\\rva\\scenarios\\RVA-WORK-001.yaml",
+        "E:\\repo\\automation\\scenarios\\work.yaml",
         "--config",
-        "E:\\repo\\scripts\\rva\\config\\runtime-validation.local.yaml",
+        "E:\\repo\\automation\\runtime.local.yaml",
     ]
 
 
@@ -92,10 +97,12 @@ def test_find_pid_by_process_name_reads_tasklist_csv(monkeypatch) -> None:
         return subprocess.CompletedProcess(
             args=args,
             returncode=0,
-            stdout='"UnifiedProMax.exe","62460","Console","1","250,000 K"\n',
+            stdout='"ClientApp.exe","62460","Console","1","250,000 K"\n',
             stderr="",
         )
 
     monkeypatch.setattr(subprocess, "run", fake_run)
 
-    assert find_pid_by_process_name("UnifiedProMax") == 62460
+    assert find_pid_by_process_name("ClientApp") == 62460
+
+

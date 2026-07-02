@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import sys
 from pathlib import Path
@@ -7,9 +7,14 @@ import pytest
 
 
 SKILL_ROOT = Path(__file__).resolve().parents[1]
-if str(SKILL_ROOT) not in sys.path:
-    sys.path.insert(0, str(SKILL_ROOT))
-
+REPO_ROOT = SKILL_ROOT.parent
+for module_name in list(sys.modules):
+    if module_name == "scripts" or module_name.startswith("scripts."):
+        del sys.modules[module_name]
+for skill_name in ("client-automation-testing", "client-automation-mapper", "runtime-validation-runner-v2"):
+    skill_path = str(REPO_ROOT / skill_name)
+    sys.path[:] = [path for path in sys.path if path != skill_path]
+sys.path.insert(0, str(SKILL_ROOT))
 from scripts.evidence import build_result_document, normalize_artifact_path, normalize_platform
 
 
@@ -73,3 +78,5 @@ def test_normalize_artifact_path_rejects_paths_outside_run_dir(tmp_path: Path) -
 
     with pytest.raises(ValueError, match="artifact path escapes run_dir"):
         normalize_artifact_path(run_dir=run_dir, artifact_path=outside_path)
+
+

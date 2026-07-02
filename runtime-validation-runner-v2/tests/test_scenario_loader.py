@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import sys
 from pathlib import Path
@@ -7,9 +7,14 @@ import pytest
 
 
 SKILL_ROOT = Path(__file__).resolve().parents[1]
-if str(SKILL_ROOT) not in sys.path:
-    sys.path.insert(0, str(SKILL_ROOT))
-
+REPO_ROOT = SKILL_ROOT.parent
+for module_name in list(sys.modules):
+    if module_name == "scripts" or module_name.startswith("scripts."):
+        del sys.modules[module_name]
+for skill_name in ("client-automation-testing", "client-automation-mapper", "runtime-validation-runner-v2"):
+    skill_path = str(REPO_ROOT / skill_name)
+    sys.path[:] = [path for path in sys.path if path != skill_path]
+sys.path.insert(0, str(SKILL_ROOT))
 from scripts.scenario_loader import load_scenario
 
 
@@ -98,3 +103,5 @@ def test_reference_templates_load_with_supported_actions(
 
     assert scenario.scenario_id == scenario_id
     assert [step.action for step in scenario.steps] == expected_actions
+
+

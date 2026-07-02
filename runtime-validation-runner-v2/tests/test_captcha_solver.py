@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import sys
 from pathlib import Path
@@ -8,14 +8,19 @@ import numpy as np
 
 
 SKILL_ROOT = Path(__file__).resolve().parents[1]
-if str(SKILL_ROOT) not in sys.path:
-    sys.path.insert(0, str(SKILL_ROOT))
+REPO_ROOT = SKILL_ROOT.parent
+for module_name in list(sys.modules):
+    if module_name == "scripts" or module_name.startswith("scripts."):
+        del sys.modules[module_name]
+for skill_name in ("client-automation-testing", "client-automation-mapper", "runtime-validation-runner-v2"):
+    skill_path = str(REPO_ROOT / skill_name)
+    sys.path[:] = [path for path in sys.path if path != skill_path]
+sys.path.insert(0, str(SKILL_ROOT))
+import scripts.captcha_solver as solver_module
 
-from scripts.captcha_solver import (
-    locate_captcha_target_opencv,
-    solve_captcha_ai,
-    solve_captcha_opencv,
-)
+locate_captcha_target_opencv = solver_module.locate_captcha_target_opencv
+solve_captcha_ai = solver_module.solve_captcha_ai
+solve_captcha_opencv = solver_module.solve_captcha_opencv
 
 
 def _write_fixture_images(base_dir: Path, *, x_offset: int) -> tuple[Path, Path]:
@@ -121,8 +126,6 @@ def test_locate_bright_target_region_returns_gap_left_edge_when_gap_is_highlight
         target_x=93,
     )
 
-    import scripts.captcha_solver as solver_module
-
     background = solver_module._read_grayscale_image(background_path)
     piece = solver_module._read_grayscale_image(piece_path)
     candidate = solver_module._locate_bright_target_region(
@@ -146,8 +149,6 @@ def test_locate_captcha_target_prefers_bright_region_candidate_when_template_ret
         target_x=132,
     )
 
-    import scripts.captcha_solver as solver_module
-
     match_results = iter(
         [
             solver_module.TemplateMatch(x=10, y=98, score=1.0),
@@ -166,7 +167,7 @@ def test_locate_captcha_target_prefers_bright_region_candidate_when_template_ret
         lambda **kwargs: solver_module.BrightTargetCandidate(x=93, y=98, width=75, height=75, score=0.91),
     )
 
-    solution = locate_captcha_target_opencv(
+    solution = solver_module.locate_captcha_target_opencv(
         background_path=background_path,
         piece_path=piece_path,
     )
@@ -209,3 +210,5 @@ def test_ai_solver_placeholder_returns_none_without_provider(tmp_path: Path) -> 
     x_offset = solve_captcha_ai(background_path=background_path, piece_path=piece_path)
 
     assert x_offset is None
+
+

@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from collections import deque
 import ctypes
@@ -139,7 +139,7 @@ class WindowsUIADriver(UIDriver):
         if auto is None:
             raise RuntimeError(
                 "uiautomation is required for the Windows UIA driver. "
-                "Install dependencies from .claude/skills/runtime-validation-runner-v2/requirements.txt first."
+                "Install dependencies from runtime-validation-runner-v2/requirements.txt first."
             )
         if debug_capture not in {"none", "cdb"}:
             raise ValueError(f"unsupported debug_capture: {debug_capture}")
@@ -942,7 +942,7 @@ def _build_drag_points(
     end_x: int,
     end_y: int,
 ) -> list[tuple[int, int]]:
-    """将单次长拖拽拆成多段轨迹，降低 UIA 一次性拖拽丢事件的概率。"""
+    """Split a long drag into multiple points to improve event delivery."""
 
     delta_x = int(end_x) - int(start_x)
     delta_y = int(end_y) - int(start_y)
