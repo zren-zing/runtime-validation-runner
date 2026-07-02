@@ -1,0 +1,4 @@
+interface:
+  display_name: "Client Automation Mapper"
+  short_description: "Generate and validate UIA and vision automation maps"
+  default_prompt: "Use $client-automation-mapper to discover, assess, review, and diagnose client automation maps."

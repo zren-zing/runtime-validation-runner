@@ -1,0 +1,1458 @@
+﻿from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+
+SKILL_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = SKILL_ROOT.parent
+for module_name in list(sys.modules):
+    if module_name == "scripts" or module_name.startswith("scripts."):
+        del sys.modules[module_name]
+for skill_name in ("client-automation-testing", "client-automation-mapper", "runtime-validation-runner-v2"):
+    skill_path = str(REPO_ROOT / skill_name)
+    sys.path[:] = [path for path in sys.path if path != skill_path]
+sys.path.insert(0, str(SKILL_ROOT))
+from scripts.client_automation_contracts import load_flow_set_yaml, load_locator_set_yaml
+import scripts.client_automation_mapper as mapper_module
+
+main = mapper_module.main
+
+
+def test_validate_passes_for_all_scenarios(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+
+    exit_code = main(["validate", "--automation-root", str(root), "--all"])
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["command"] == "validate"
+    assert payload["status"] == "passed"
+    assert payload["scenario_count"] == 1
+    assert payload["errors"] == []
+
+
+def test_validate_ci_fails_for_unreviewed_locator(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path, uia_review_state="generated")
+
+    exit_code = main(["validate", "--automation-root", str(root), "--all", "--ci"])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "primary lane 'uia'" in payload["errors"][0]["message"]
+
+
+def test_validate_ci_fails_for_unreviewed_vision_fallback(tmp_path: Path, capsys) -> None:
+    root = _automation_root(
+        tmp_path,
+        vision_review_state="generated",
+        action="assert",
+        fallback_via="vision",
+        vision_selectors="text: Submit",
+    )
+
+    exit_code = main(["validate", "--automation-root", str(root), "--all", "--ci"])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "vision fallback" in payload["errors"][0]["message"].lower()
+
+
+def test_assess_uia_coverage_passes_for_covered_entries(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(tmp_path, {"submit-button": {"exposed": True, "candidate_count": 1}})
+
+    exit_code = main(["assess-uia-coverage", "--automation-root", str(root), "--all", "--fixture", str(fixture)])
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["command"] == "assess-uia-coverage"
+    assert payload["status"] == "passed"
+    assert [entry["status"] for entry in payload["entries"]] == ["covered"]
+
+
+def test_assess_uia_coverage_accepts_window_binding(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(tmp_path, {"submit-button": {"exposed": True}})
+    binding = tmp_path / "binding.json"
+    binding.write_text(json.dumps({"bindingId": "binding-1"}), encoding="utf-8")
+
+    exit_code = main(
+        [
+            "assess-uia-coverage",
+            "--automation-root",
+            str(root),
+            "--all",
+            "--fixture",
+            str(fixture),
+            "--window-binding",
+            str(binding),
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "passed"
+    assert payload["entries"][0]["status"] == "covered"
+
+
+def test_assess_uia_coverage_ci_requires_window_binding(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(tmp_path, {"submit-button": {"exposed": True}})
+
+    exit_code = main(
+        [
+            "assess-uia-coverage",
+            "--automation-root",
+            str(root),
+            "--all",
+            "--fixture",
+            str(fixture),
+            "--ci",
+        ]
+    )
+
+    assert exit_code == 2
+    payload = _stdout_json(capsys)
+    assert "requires window binding" in payload["errors"][0]["message"]
+
+
+def test_assess_uia_coverage_rejects_missing_window_binding(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(tmp_path, {"submit-button": {"exposed": True}})
+
+    exit_code = main(
+        [
+            "assess-uia-coverage",
+            "--automation-root",
+            str(root),
+            "--all",
+            "--fixture",
+            str(fixture),
+            "--window-binding",
+            str(tmp_path / "missing-binding.json"),
+        ]
+    )
+
+    assert exit_code == 2
+    payload = _stdout_json(capsys)
+    assert "window binding file is missing" in payload["errors"][0]["message"]
+
+
+def test_assess_uia_coverage_rejects_invalid_window_binding(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(tmp_path, {"submit-button": {"exposed": True}})
+    binding = tmp_path / "binding.json"
+    binding.write_text(json.dumps({"windowHandle": "0xabc"}), encoding="utf-8")
+
+    exit_code = main(
+        [
+            "assess-uia-coverage",
+            "--automation-root",
+            str(root),
+            "--all",
+            "--fixture",
+            str(fixture),
+            "--window-binding",
+            str(binding),
+        ]
+    )
+
+    assert exit_code == 2
+    payload = _stdout_json(capsys)
+    assert "requires bindingId" in payload["errors"][0]["message"]
+
+
+def test_assess_uia_coverage_rejects_invalid_utf8_window_binding(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(tmp_path, {"submit-button": {"exposed": True}})
+    binding = tmp_path / "binding.json"
+    binding.write_bytes(b"\xff\xfe\xfa")
+
+    exit_code = main(
+        [
+            "assess-uia-coverage",
+            "--automation-root",
+            str(root),
+            "--all",
+            "--fixture",
+            str(fixture),
+            "--window-binding",
+            str(binding),
+        ]
+    )
+
+    assert exit_code == 2
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "invalid window binding" in payload["errors"][0]["message"]
+
+
+def test_assess_uia_coverage_passes_for_weak_coverage(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(tmp_path, {"submit-button": {"exposed": True, "weak": True}})
+
+    exit_code = main(["assess-uia-coverage", "--automation-root", str(root), "--all", "--fixture", str(fixture)])
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "passed"
+    assert payload["entries"][0]["status"] == "weak-coverage"
+
+
+def test_assess_uia_coverage_passes_for_covered_by_vision_fallback(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path, action="assert", fallback_via="vision")
+    fixture = _fixture(tmp_path, {"submit-button": {"exposed": True, "assertion_observable": False}})
+
+    exit_code = main(["assess-uia-coverage", "--automation-root", str(root), "--all", "--fixture", str(fixture)])
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "passed"
+    assert payload["entries"][0]["status"] == "covered-by-vision-fallback"
+
+
+def test_assess_uia_coverage_unresolved_gap_exits_one(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(tmp_path, {"submit-button": {"exposed": False}})
+
+    exit_code = main(["assess-uia-coverage", "--automation-root", str(root), "--all", "--fixture", str(fixture)])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert payload["blocking_gap_count"] == 1
+    assert payload["entries"][0]["status"] == "uia-not-exposed"
+
+
+def test_assess_uia_coverage_missing_fixture_exits_two(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+
+    exit_code = main(
+        [
+            "assess-uia-coverage",
+            "--automation-root",
+            str(root),
+            "--all",
+            "--fixture",
+            str(tmp_path / "missing.json"),
+        ]
+    )
+
+    assert exit_code == 2
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "fixture file is missing" in payload["errors"][0]["message"]
+
+
+def test_assess_uia_coverage_invalid_utf8_fixture_exits_two(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = tmp_path / "fixture.json"
+    fixture.write_bytes(b"\xff\xfe\xfa")
+
+    exit_code = main(["assess-uia-coverage", "--automation-root", str(root), "--all", "--fixture", str(fixture)])
+
+    assert exit_code == 2
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "invalid fixture" in payload["errors"][0]["message"]
+
+
+def test_assess_uia_coverage_fixture_error_output_write_failure_emits_json(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    output_parent = tmp_path / "output-parent"
+    output_parent.write_text("not a directory", encoding="utf-8")
+
+    exit_code = main(
+        [
+            "assess-uia-coverage",
+            "--automation-root",
+            str(root),
+            "--all",
+            "--fixture",
+            str(tmp_path / "missing.json"),
+            "--output",
+            str(output_parent / "coverage.json"),
+        ]
+    )
+
+    assert exit_code == 2
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "failed to write output" in payload["errors"][0]["message"]
+
+
+def test_assess_uia_coverage_invalid_fixture_exits_two(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = tmp_path / "fixture.json"
+    fixture.write_text("[]", encoding="utf-8")
+
+    exit_code = main(["assess-uia-coverage", "--automation-root", str(root), "--all", "--fixture", str(fixture)])
+
+    assert exit_code == 2
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "fixture root must be a JSON object" in payload["errors"][0]["message"]
+
+
+def test_assess_uia_coverage_output_writes_file(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(tmp_path, {"submit-button": {"exposed": True}})
+    output = tmp_path / "reports" / "coverage.json"
+
+    exit_code = main(
+        [
+            "assess-uia-coverage",
+            "--automation-root",
+            str(root),
+            "--all",
+            "--fixture",
+            str(fixture),
+            "--output",
+            str(output),
+        ]
+    )
+
+    assert exit_code == 0
+    assert capsys.readouterr().out == ""
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert payload["status"] == "passed"
+    assert payload["entries"][0]["status"] == "covered"
+
+
+def test_validate_vision_passes_for_reviewed_text_selector(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+
+    exit_code = main(["validate-vision", "--automation-root", str(root), "--all", "--ci"])
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "passed"
+    assert payload["checked"] == 1
+    assert payload["errors"] == []
+
+
+def test_validate_vision_without_all_passes_for_valid_locators(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+
+    exit_code = main(["validate-vision", "--automation-root", str(root)])
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "passed"
+    assert payload["checked"] == 1
+    assert payload["errors"] == []
+
+
+def test_validate_vision_accepts_valid_discovery(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    discovery = tmp_path / "discovery.json"
+    discovery.write_text(json.dumps({"targets": {}}), encoding="utf-8")
+
+    exit_code = main(["validate-vision", "--automation-root", str(root), "--discovery", str(discovery)])
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "passed"
+    assert payload["checked"] == 1
+
+
+def test_validate_vision_rejects_missing_discovery(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+
+    exit_code = main(
+        [
+            "validate-vision",
+            "--automation-root",
+            str(root),
+            "--discovery",
+            str(tmp_path / "missing-discovery.json"),
+        ]
+    )
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "discovery file is missing" in payload["errors"][0]["message"]
+
+
+def test_validate_vision_rejects_invalid_discovery(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    discovery = tmp_path / "discovery.json"
+    discovery.write_text("[]", encoding="utf-8")
+
+    exit_code = main(["validate-vision", "--automation-root", str(root), "--discovery", str(discovery)])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "discovery root must be a JSON object" in payload["errors"][0]["message"]
+
+
+def test_validate_vision_rejects_invalid_utf8_discovery(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    discovery = tmp_path / "discovery.json"
+    discovery.write_bytes(b"\xff\xfe\xfa")
+
+    exit_code = main(["validate-vision", "--automation-root", str(root), "--discovery", str(discovery)])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "invalid discovery" in payload["errors"][0]["message"]
+
+
+def test_validate_vision_ci_fails_for_unreviewed_and_missing_selector(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path, vision_review_state="generated", vision_selectors="")
+
+    exit_code = main(["validate-vision", "--automation-root", str(root), "--all", "--ci"])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    messages = "\n".join(error["message"] for error in payload["errors"])
+    assert "missing a selector" in messages
+    assert "not reviewed" in messages
+
+
+def test_validate_vision_ci_fails_for_unreviewed_scenario_fallback(tmp_path: Path, capsys) -> None:
+    root = _automation_root(
+        tmp_path,
+        action="assert",
+        fallback_via="vision",
+        scenario_target="status-label",
+        include_uia_only_target=True,
+    )
+
+    exit_code = main(["validate-vision", "--automation-root", str(root), "--all", "--ci"])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["checked"] == 1
+    assert payload["errors"] == [
+        {
+            "path": "scenarios/login.yaml",
+            "message": "Step 'press' vision fallback for target 'status-label' is not reviewed",
+        }
+    ]
+
+
+def test_discover_uia_requires_one_target_selector(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(tmp_path, {"candidates": []})
+
+    exit_code = main(["discover-uia", "--automation-root", str(root), "--fixture", str(fixture)])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["command"] == "discover-uia"
+    assert payload["status"] == "failed"
+    assert "exactly one target selector" in payload["errors"][0]["message"]
+
+
+def test_discover_uia_rejects_multiple_target_selectors(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(tmp_path, {"candidates": []})
+
+    exit_code = main(
+        [
+            "discover-uia",
+            "--automation-root",
+            str(root),
+            "--exe",
+            "client.exe",
+            "--process-name",
+            "client",
+            "--fixture",
+            str(fixture),
+        ]
+    )
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert "exactly one target selector" in payload["errors"][0]["message"]
+
+
+def test_discover_uia_fixture_success(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(
+        tmp_path,
+        {"candidates": [{"automationId": "submit", "controlType": "Button"}]},
+    )
+
+    exit_code = main(
+        [
+            "discover-uia",
+            "--automation-root",
+            str(root),
+            "--process-name",
+            "client",
+            "--fixture",
+            str(fixture),
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["command"] == "discover-uia"
+    assert payload["status"] == "passed"
+    assert payload["driver"] == "uia"
+    assert payload["selector"] == {"type": "process-name", "value": "client"}
+    assert payload["candidate_count"] == 1
+    assert payload["candidates"] == [{"automationId": "submit", "controlType": "Button"}]
+    assert payload["errors"] == []
+
+
+def test_discover_uia_live_success_writes_generated_locators(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    candidates = [
+        {
+            "target": "submit-button",
+            "selectors": {
+                "automationId": "submit",
+                "controlType": "ButtonControl",
+            },
+        }
+    ]
+    monkeypatch.setattr(mapper_module, "_discover_live_uia_candidates", lambda **kwargs: candidates)
+
+    exit_code = main(
+        [
+            "discover-uia",
+            "--automation-root",
+            str(root),
+            "--process-name",
+            "ClientApp.exe",
+            "--write-locators",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["command"] == "discover-uia"
+    assert payload["status"] == "passed"
+    assert payload["candidate_count"] == 1
+    locators = load_locator_set_yaml((root / "locators.yaml").read_text(encoding="utf-8"))
+    assert locators.locators["submit-button"].uia is not None
+    assert locators.locators["submit-button"].uia.selectors["automationId"] == "submit"
+
+
+def test_discover_uia_rejects_missing_fixture(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+
+    exit_code = main(
+        [
+            "discover-uia",
+            "--automation-root",
+            str(root),
+            "--exe",
+            "client.exe",
+            "--fixture",
+            str(tmp_path / "missing.json"),
+        ]
+    )
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "fixture file is missing" in payload["errors"][0]["message"]
+
+
+def test_discover_uia_rejects_invalid_fixture(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = tmp_path / "fixture.json"
+    fixture.write_text("[]", encoding="utf-8")
+
+    exit_code = main(
+        [
+            "discover-uia",
+            "--automation-root",
+            str(root),
+            "--window-binding",
+            str(_window_binding(tmp_path)),
+            "--fixture",
+            str(fixture),
+        ]
+    )
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert "fixture root must be a JSON object" in payload["errors"][0]["message"]
+
+
+def test_discover_vision_requires_window_binding(tmp_path: Path) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(tmp_path, {"candidates": []})
+
+    with pytest.raises(SystemExit) as exc:
+        main(["discover-vision", "--automation-root", str(root), "--fixture", str(fixture)])
+
+    assert exc.value.code == 2
+
+
+def test_discover_vision_rejects_invalid_window_binding(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(tmp_path, {"candidates": []})
+    binding = tmp_path / "binding.json"
+    binding.write_text(json.dumps({"windowHandle": "0xabc"}), encoding="utf-8")
+
+    exit_code = main(
+        [
+            "discover-vision",
+            "--automation-root",
+            str(root),
+            "--window-binding",
+            str(binding),
+            "--fixture",
+            str(fixture),
+        ]
+    )
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert "requires bindingId" in payload["errors"][0]["message"]
+
+
+def test_discover_vision_rejects_missing_fixture(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+
+    exit_code = main(
+        [
+            "discover-vision",
+            "--automation-root",
+            str(root),
+            "--window-binding",
+            str(_window_binding(tmp_path)),
+            "--fixture",
+            str(tmp_path / "missing.json"),
+        ]
+    )
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["command"] == "discover-vision"
+    assert payload["status"] == "failed"
+    assert "fixture file is missing" in payload["errors"][0]["message"]
+
+
+def test_discover_vision_rejects_invalid_fixture(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = tmp_path / "fixture.json"
+    fixture.write_text("[]", encoding="utf-8")
+
+    exit_code = main(
+        [
+            "discover-vision",
+            "--automation-root",
+            str(root),
+            "--window-binding",
+            str(_window_binding(tmp_path)),
+            "--fixture",
+            str(fixture),
+        ]
+    )
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "fixture root must be a JSON object" in payload["errors"][0]["message"]
+
+
+def test_discover_vision_fixture_success(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(tmp_path, {"candidates": [{"region": "submit", "confidence": 0.9}], "artifacts": []})
+
+    exit_code = main(
+        [
+            "discover-vision",
+            "--automation-root",
+            str(root),
+            "--window-binding",
+            str(_window_binding(tmp_path)),
+            "--fixture",
+            str(fixture),
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["command"] == "discover-vision"
+    assert payload["status"] == "passed"
+    assert payload["driver"] == "vision"
+    assert payload["window_binding"] == {"bindingId": "binding-1"}
+    assert payload["debug_retain_raw"] is False
+    assert payload["candidate_count"] == 1
+    assert payload["artifacts"] == []
+    assert payload["errors"] == []
+
+
+def test_discover_vision_rejects_restricted_artifact_without_debug_retention(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    artifact = tmp_path / "raw.png"
+    artifact.write_text("raw", encoding="utf-8")
+    fixture = _fixture(
+        tmp_path,
+        {
+            "candidates": [],
+            "artifacts": [
+                {"path": str(artifact), "kind": "raw-screenshot", "classification": "restricted"},
+            ],
+        },
+    )
+
+    exit_code = main(
+        [
+            "discover-vision",
+            "--automation-root",
+            str(root),
+            "--window-binding",
+            str(_window_binding(tmp_path)),
+            "--fixture",
+            str(fixture),
+        ]
+    )
+
+    assert exit_code == 2
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "privacy violation" in payload["errors"][0]["message"]
+    assert artifact.exists()
+
+
+def test_discover_vision_debug_retention_allows_restricted_artifact(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(
+        tmp_path,
+        {"candidates": [], "artifacts": [{"kind": "raw-screenshot", "classification": "restricted"}]},
+    )
+
+    exit_code = main(
+        [
+            "discover-vision",
+            "--automation-root",
+            str(root),
+            "--window-binding",
+            str(_window_binding(tmp_path)),
+            "--fixture",
+            str(fixture),
+            "--debug-retain-raw",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "passed"
+    assert payload["debug_retain_raw"] is True
+    assert payload["artifacts"] == [{"kind": "raw-screenshot", "classification": "restricted"}]
+
+
+def test_discover_vision_allows_restricted_candidate_without_debug_retention(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(
+        tmp_path,
+        {"candidates": [{"region": "submit", "classification": "restricted"}], "artifacts": []},
+    )
+
+    exit_code = main(
+        [
+            "discover-vision",
+            "--automation-root",
+            str(root),
+            "--window-binding",
+            str(_window_binding(tmp_path)),
+            "--fixture",
+            str(fixture),
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "passed"
+    assert payload["candidate_count"] == 1
+
+
+def test_mark_reviewed_updates_uia_lane(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path, uia_review_state="generated")
+
+    exit_code = main(
+        [
+            "mark-reviewed",
+            "--automation-root",
+            str(root),
+            "--target",
+            "submit-button",
+            "--lane",
+            "uia",
+            "--reviewer",
+            "reviewer",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["updated"] == [{"path": "locators.yaml", "target": "submit-button", "lane": "uia"}]
+    assert "reviewState: reviewed" in (root / "locators.yaml").read_text(encoding="utf-8")
+
+
+def test_mark_reviewed_preserves_ci_approved_locator_lane(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path, uia_review_state="ci-approved", vision_review_state="ci-approved")
+
+    uia_exit = main(
+        [
+            "mark-reviewed",
+            "--automation-root",
+            str(root),
+            "--target",
+            "submit-button",
+            "--lane",
+            "uia",
+        ]
+    )
+    _stdout_json(capsys)
+    vision_exit = main(
+        [
+            "mark-reviewed",
+            "--automation-root",
+            str(root),
+            "--target",
+            "submit-button",
+            "--lane",
+            "vision",
+        ]
+    )
+    _stdout_json(capsys)
+
+    assert uia_exit == 0
+    assert vision_exit == 0
+    text = (root / "locators.yaml").read_text(encoding="utf-8")
+    assert text.count("reviewState: ci-approved") == 2
+    assert "reviewState: reviewed" not in text
+
+
+def test_mark_reviewed_updates_vision_lane(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path, vision_review_state="generated")
+
+    exit_code = main(
+        [
+            "mark-reviewed",
+            "--automation-root",
+            str(root),
+            "--target",
+            "submit-button",
+            "--lane",
+            "vision",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["lane"] == "vision"
+    assert payload["status"] == "passed"
+    load_locator_set_yaml((root / "locators.yaml").read_text(encoding="utf-8"))
+
+
+def test_mark_reviewed_updates_flow(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    _write(root / "flows.yaml", _flows_with_review_yaml("generated"))
+
+    exit_code = main(
+        [
+            "mark-reviewed",
+            "--automation-root",
+            str(root),
+            "--target",
+            "submit-button",
+            "--lane",
+            "flow",
+            "--flow",
+            "submit-flow",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["updated"] == [{"path": "flows.yaml", "target": "submit-button", "lane": "flow", "flow": "submit-flow"}]
+    assert "reviewState: reviewed" in (root / "flows.yaml").read_text(encoding="utf-8")
+    load_flow_set_yaml((root / "flows.yaml").read_text(encoding="utf-8"))
+
+
+def test_mark_reviewed_preserves_ci_approved_flow(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    _write(root / "flows.yaml", _flows_with_review_yaml("ci-approved"))
+
+    exit_code = main(
+        [
+            "mark-reviewed",
+            "--automation-root",
+            str(root),
+            "--target",
+            "submit-button",
+            "--lane",
+            "flow",
+            "--flow",
+            "submit-flow",
+        ]
+    )
+
+    assert exit_code == 0
+    _stdout_json(capsys)
+    text = (root / "flows.yaml").read_text(encoding="utf-8")
+    assert "reviewState: ci-approved" in text
+    assert "reviewState: reviewed" not in text
+
+
+def test_mark_reviewed_rejects_missing_target(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+
+    exit_code = main(
+        [
+            "mark-reviewed",
+            "--automation-root",
+            str(root),
+            "--target",
+            "missing-target",
+            "--lane",
+            "uia",
+        ]
+    )
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert "target not found" in payload["errors"][0]["message"]
+
+
+def test_mark_reviewed_rejects_missing_lane(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path, include_uia_only_target=True)
+
+    exit_code = main(
+        [
+            "mark-reviewed",
+            "--automation-root",
+            str(root),
+            "--target",
+            "status-label",
+            "--lane",
+            "vision",
+        ]
+    )
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert "lane not found" in payload["errors"][0]["message"]
+
+
+def test_mark_reviewed_rejects_missing_flow_argument(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+
+    exit_code = main(
+        [
+            "mark-reviewed",
+            "--automation-root",
+            str(root),
+            "--target",
+            "submit-button",
+            "--lane",
+            "flow",
+        ]
+    )
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert "requires --flow" in payload["errors"][0]["message"]
+
+
+def test_mark_reviewed_rejects_unknown_flow(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+
+    exit_code = main(
+        [
+            "mark-reviewed",
+            "--automation-root",
+            str(root),
+            "--target",
+            "submit-button",
+            "--lane",
+            "flow",
+            "--flow",
+            "missing-flow",
+        ]
+    )
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert "flow not found" in payload["errors"][0]["message"]
+
+
+def test_mark_reviewed_rejects_flow_without_target_step(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    _write(root / "flows.yaml", _flows_with_review_yaml("generated", target="other-target"))
+
+    exit_code = main(
+        [
+            "mark-reviewed",
+            "--automation-root",
+            str(root),
+            "--target",
+            "submit-button",
+            "--lane",
+            "flow",
+            "--flow",
+            "submit-flow",
+        ]
+    )
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "target not found in flow" in payload["errors"][0]["message"]
+
+
+def test_mark_reviewed_rejects_missing_target_argument(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+
+    exit_code = main(["mark-reviewed", "--automation-root", str(root), "--lane", "uia"])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["command"] == "mark-reviewed"
+    assert payload["status"] == "failed"
+    assert "requires --target" in payload["errors"][0]["message"]
+
+
+def test_mark_reviewed_rejects_missing_lane_argument(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+
+    exit_code = main(["mark-reviewed", "--automation-root", str(root), "--target", "submit-button"])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["command"] == "mark-reviewed"
+    assert payload["status"] == "failed"
+    assert "requires --lane" in payload["errors"][0]["message"]
+
+
+def test_mark_reviewed_rejects_invalid_lane_argument(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+
+    exit_code = main(["mark-reviewed", "--automation-root", str(root), "--target", "submit-button", "--lane", "bridge"])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["command"] == "mark-reviewed"
+    assert payload["status"] == "failed"
+    assert "invalid lane" in payload["errors"][0]["message"]
+
+
+def test_doctor_reports_missing_target(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+
+    exit_code = main(["doctor", "--automation-root", str(root), "--target", "missing-target"])
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["findings"] == [{"code": "locator-missing", "target": "missing-target"}]
+    assert payload["recommendations"] == ["add locator or change the flow"]
+
+
+def test_doctor_reports_uia_gap(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    _write(root / "locators.yaml", _vision_only_locators_yaml("reviewed"))
+
+    exit_code = main(["doctor", "--automation-root", str(root), "--target", "submit-button"])
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert {"code": "uia-not-exposed", "target": "submit-button"} in payload["findings"]
+    assert "improve UIA exposure" in payload["recommendations"]
+
+
+def test_doctor_reports_unreviewed_vision(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path, vision_review_state="generated")
+
+    exit_code = main(["doctor", "--automation-root", str(root), "--target", "submit-button"])
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert {"code": "vision-unreviewed", "target": "submit-button"} in payload["findings"]
+    assert "review vision fallback" in payload["recommendations"]
+
+
+def test_doctor_rejects_invalid_discovery(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    discovery = tmp_path / "discovery.json"
+    discovery.write_text("[]", encoding="utf-8")
+
+    exit_code = main(["doctor", "--automation-root", str(root), "--discovery", str(discovery)])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "discovery root must be a JSON object" in payload["errors"][0]["message"]
+
+
+def test_doctor_rejects_missing_discovery(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+
+    exit_code = main(["doctor", "--automation-root", str(root), "--discovery", str(tmp_path / "missing.json")])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["command"] == "doctor"
+    assert payload["status"] == "failed"
+    assert "discovery file is missing" in payload["errors"][0]["message"]
+
+
+def test_scrub_evidence_check_and_delete(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    evidence = root / "evidence"
+    nested = evidence / "nested"
+    nested.mkdir(parents=True)
+    artifact = nested / "screen.png"
+    artifact.write_text("raw", encoding="utf-8")
+
+    check_exit = main(["scrub-evidence", "--automation-root", str(root), "--check"])
+    check_payload = _stdout_json(capsys)
+    delete_exit = main(["scrub-evidence", "--automation-root", str(root), "--delete"])
+    delete_payload = _stdout_json(capsys)
+    clean_exit = main(["scrub-evidence", "--automation-root", str(root), "--check"])
+    clean_payload = _stdout_json(capsys)
+
+    assert check_exit == 1
+    assert check_payload["evidence"] == [str(artifact.resolve())]
+    assert delete_exit == 1
+    assert delete_payload["deleted"] == [str(artifact.resolve())]
+    assert not artifact.exists()
+    assert clean_exit == 0
+    assert clean_payload["evidence"] == []
+
+
+def test_scrub_evidence_delete_reports_unlink_failure(tmp_path: Path, capsys, monkeypatch) -> None:
+    root = _automation_root(tmp_path)
+    evidence = root / "evidence"
+    evidence.mkdir()
+    artifact = evidence / "screen.png"
+    artifact.write_text("raw", encoding="utf-8")
+    original_unlink = Path.unlink
+
+    def fail_artifact_unlink(path: Path, *args: object, **kwargs: object) -> None:
+        if path == artifact.resolve():
+            raise OSError("locked")
+        original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_artifact_unlink)
+
+    exit_code = main(["scrub-evidence", "--automation-root", str(root), "--delete"])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert payload["deleted"] == []
+    assert "failed to delete evidence" in payload["errors"][0]["message"]
+    assert artifact.exists()
+
+
+def test_scrub_evidence_delete_does_not_delete_sibling_file(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    evidence = root / "evidence"
+    evidence.mkdir()
+    inside = evidence / "screen.png"
+    sibling = root / "evidence-sibling.png"
+    outside = tmp_path / "outside.png"
+    inside.write_text("inside", encoding="utf-8")
+    sibling.write_text("sibling", encoding="utf-8")
+    outside.write_text("outside", encoding="utf-8")
+
+    exit_code = main(["scrub-evidence", "--automation-root", str(root), "--delete"])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["deleted"] == [str(inside.resolve())]
+    assert not inside.exists()
+    assert sibling.exists()
+    assert outside.exists()
+
+
+def test_scrub_evidence_rejects_symlink_evidence_root(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    real_evidence = tmp_path / "real-evidence"
+    real_evidence.mkdir()
+    external = real_evidence / "external.png"
+    external.write_text("external", encoding="utf-8")
+    evidence = root / "evidence"
+    try:
+        evidence.symlink_to(real_evidence, target_is_directory=True)
+    except OSError as exc:
+        raise pytest.skip.Exception(f"symlink creation not permitted: {exc}")
+
+    check_exit = main(["scrub-evidence", "--automation-root", str(root), "--check"])
+    check_payload = _stdout_json(capsys)
+    delete_exit = main(["scrub-evidence", "--automation-root", str(root), "--delete"])
+    delete_payload = _stdout_json(capsys)
+
+    assert check_exit == 1
+    assert check_payload["evidence"] == []
+    assert "unsafe" in check_payload["errors"][0]["message"]
+    assert delete_exit == 1
+    assert delete_payload["deleted"] == []
+    assert "unsafe" in delete_payload["errors"][0]["message"]
+    assert external.exists()
+
+
+def test_scrub_evidence_rejects_junction_evidence_root_without_delete(
+    tmp_path: Path,
+    capsys,
+    monkeypatch,
+) -> None:
+    root = _automation_root(tmp_path)
+    evidence = root / "evidence"
+    evidence.mkdir()
+    artifact = evidence / "screen.png"
+    artifact.write_text("raw", encoding="utf-8")
+
+    def fake_is_junction(path: Path) -> bool:
+        return path == evidence
+
+    monkeypatch.setattr(Path, "is_junction", fake_is_junction, raising=False)
+
+    exit_code = main(["scrub-evidence", "--automation-root", str(root), "--delete"])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert payload["deleted"] == []
+    assert "unsafe" in payload["errors"][0]["message"]
+    assert artifact.exists()
+
+
+def test_validate_reports_invalid_utf8_locator_as_structured_error(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    (root / "locators.yaml").write_bytes(b"\xff\xfe\xfa")
+
+    exit_code = main(["validate", "--automation-root", str(root), "--all"])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert payload["errors"][0]["path"] == "locators.yaml"
+    assert "failed to read file" in payload["errors"][0]["message"]
+
+
+def test_module_validate_smoke(tmp_path: Path) -> None:
+    root = _automation_root(tmp_path)
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "scripts.client_automation_mapper",
+            "validate",
+            "--automation-root",
+            str(root),
+            "--all",
+        ],
+        cwd=SKILL_ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    assert result.returncode == 0
+    payload = json.loads(result.stdout)
+    assert payload["command"] == "validate"
+    assert payload["status"] == "passed"
+
+
+def test_direct_script_validate_missing_root_error_path(tmp_path: Path) -> None:
+    script_path = SKILL_ROOT / "scripts" / "client_automation_mapper.py"
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(script_path),
+            "validate",
+            "--automation-root",
+            str(tmp_path / "missing"),
+            "--all",
+        ],
+        cwd=SKILL_ROOT,
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+
+    assert result.returncode == 1
+    payload = json.loads(result.stdout)
+    assert payload["command"] == "validate"
+    assert payload["status"] == "failed"
+    assert "automation root is missing" in payload["errors"][0]["message"]
+
+
+def _stdout_json(capsys) -> dict[str, object]:
+    return json.loads(capsys.readouterr().out)
+
+
+def _automation_root(
+    tmp_path: Path,
+    *,
+    uia_review_state: str = "reviewed",
+    vision_review_state: str = "reviewed",
+    vision_selectors: str = "text: Submit",
+    action: str = "click",
+    fallback_via: str | None = None,
+    scenario_target: str = "submit-button",
+    include_uia_only_target: bool = False,
+) -> Path:
+    root = tmp_path / "automation"
+    (root / "scenarios").mkdir(parents=True)
+    _write(
+        root / "locators.yaml",
+        _locators_yaml(
+            uia_review_state=uia_review_state,
+            vision_review_state=vision_review_state,
+            vision_selectors=vision_selectors,
+            include_uia_only_target=include_uia_only_target,
+        ),
+    )
+    _write(root / "flows.yaml", _flows_yaml())
+    _write(
+        root / "scenarios" / "login.yaml",
+        _scenario_yaml(action=action, fallback_via=fallback_via, target=scenario_target),
+    )
+    return root
+
+
+def _fixture(tmp_path: Path, payload: dict[str, object]) -> Path:
+    path = tmp_path / "fixture.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def _window_binding(tmp_path: Path) -> Path:
+    path = tmp_path / "binding.json"
+    path.write_text(json.dumps({"bindingId": "binding-1"}), encoding="utf-8")
+    return path
+
+
+def _write(path: Path, text: str) -> None:
+    path.write_text(text.lstrip(), encoding="utf-8")
+
+
+def _locators_yaml(
+    *,
+    uia_review_state: str,
+    vision_review_state: str,
+    vision_selectors: str,
+    include_uia_only_target: bool,
+) -> str:
+    selectors_header = "selectors:" if vision_selectors else "selectors: {}"
+    selectors_block = f"\n{_indent(vision_selectors, 8)}" if vision_selectors else ""
+    uia_only_locator = (
+        """
+  status-label:
+    uia:
+      target: status-label
+      selectors:
+        automationId: status
+      reviewState: reviewed
+"""
+        if include_uia_only_target
+        else ""
+    )
+    return f"""
+apiVersion: client-automation-contracts.v1
+kind: LocatorSet
+metadata:
+  id: locators
+locators:
+  submit-button:
+    uia:
+      target: submit-button
+      selectors:
+        automationId: submit
+      reviewState: {uia_review_state}
+    vision:
+      target: submit-button
+      {selectors_header}{selectors_block}
+      reviewState: {vision_review_state}
+{uia_only_locator}
+"""
+
+
+def _flows_yaml() -> str:
+    return """
+apiVersion: client-automation-contracts.v1
+kind: FlowSet
+metadata:
+  id: flows
+flows: {}
+"""
+
+
+def _flows_with_review_yaml(review_state: str, target: str = "submit-button") -> str:
+    return f"""
+apiVersion: client-automation-contracts.v1
+kind: FlowSet
+metadata:
+  id: flows
+flows:
+  submit-flow:
+    reviewState: {review_state}
+    steps:
+      - stepId: submit
+        action: click
+        target: {target}
+"""
+
+
+def _vision_only_locators_yaml(vision_review_state: str) -> str:
+    return f"""
+apiVersion: client-automation-contracts.v1
+kind: LocatorSet
+metadata:
+  id: locators
+locators:
+  submit-button:
+    vision:
+      target: submit-button
+      selectors:
+        text: Submit
+      reviewState: {vision_review_state}
+"""
+
+
+def _scenario_yaml(*, action: str, fallback_via: str | None, target: str) -> str:
+    fallback_line = f"\n    fallbackVia: {fallback_via}" if fallback_via is not None else ""
+    return f"""
+apiVersion: client-automation-contracts.v1
+kind: Scenario
+metadata:
+  id: login
+defaults:
+  variantProfile: compact
+  via: uia
+steps:
+  - stepId: press
+    action: {action}
+    target: {target}{fallback_line}
+assertions: []
+policy: {{}}
+"""
+
+
+def _indent(text: str, spaces: int) -> str:
+    prefix = " " * spaces
+    return "\n".join(f"{prefix}{line}" if line else line for line in text.splitlines())
+
+
