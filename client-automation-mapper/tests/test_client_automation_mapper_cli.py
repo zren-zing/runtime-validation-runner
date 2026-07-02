@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 
 SKILL_ROOT = Path(__file__).resolve().parents[1]
@@ -590,6 +591,92 @@ def test_discover_uia_rejects_invalid_fixture(tmp_path: Path, capsys) -> None:
     assert exit_code == 1
     payload = _stdout_json(capsys)
     assert "fixture root must be a JSON object" in payload["errors"][0]["message"]
+
+
+def test_capture_session_saves_new_pages_and_merges_locators(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    decisions = tmp_path / "decisions.jsonl"
+    decisions.write_text(
+        "\n".join(
+            [
+                json.dumps({"action": "save", "pageId": "login"}),
+                json.dumps({"action": "skip"}),
+                json.dumps({"action": "save", "pageId": "home"}),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    samples = [
+        [
+            _candidate("login-username-input", "login.username.input", "Login username input", "EditControl"),
+            _candidate("login-submit-button", "login.submit.button", "Login submit button", "ButtonControl"),
+        ],
+        [
+            _candidate("diagnostic-label", "diagnostic.label", "Diagnostic", "TextControl"),
+        ],
+        [
+            _candidate("home-main-content", "home.main.content", "Home main content", "PaneControl"),
+        ],
+    ]
+    monkeypatch.setattr(mapper_module, "_iter_capture_session_samples", lambda **kwargs: iter(samples))
+
+    exit_code = main(
+        [
+            "capture-session",
+            "--automation-root",
+            str(root),
+            "--process-name",
+            "ClientApp.exe",
+            "--decision-script",
+            str(decisions),
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "passed"
+    assert [page["pageId"] for page in payload["pages"]] == ["login", "home"]
+    assert (root / "evidence" / "login.uia.json").is_file()
+    assert (root / "evidence" / "home.uia.json").is_file()
+    pages = yaml.safe_load((root / "pages.yaml").read_text(encoding="utf-8"))
+    assert [page["pageId"] for page in pages["pages"]] == ["login", "home"]
+    locators = load_locator_set_yaml((root / "locators.yaml").read_text(encoding="utf-8"))
+    assert "login-username-input" in locators.locators
+    assert "home-main-content" in locators.locators
+    assert "diagnostic-label" not in locators.locators
+
+
+def test_capture_session_deduplicates_seen_fingerprints(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    decisions = tmp_path / "decisions.jsonl"
+    decisions.write_text(json.dumps({"action": "save", "pageId": "login"}) + "\n", encoding="utf-8")
+    login_sample = [_candidate("login-submit-button", "login.submit.button", "Login submit button", "ButtonControl")]
+    monkeypatch.setattr(mapper_module, "_iter_capture_session_samples", lambda **kwargs: iter([login_sample, login_sample]))
+
+    exit_code = main(
+        [
+            "capture-session",
+            "--automation-root",
+            str(root),
+            "--process-name",
+            "ClientApp.exe",
+            "--decision-script",
+            str(decisions),
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert len(payload["pages"]) == 1
+    assert payload["pages"][0]["pageId"] == "login"
 
 
 def test_discover_vision_requires_window_binding(tmp_path: Path) -> None:
@@ -1337,6 +1424,20 @@ def _fixture(tmp_path: Path, payload: dict[str, object]) -> Path:
     path = tmp_path / "fixture.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
     return path
+
+
+def _candidate(target: str, automation_id: str, name: str, control_type: str) -> dict[str, object]:
+    return {
+        "target": target,
+        "automationId": automation_id,
+        "name": name,
+        "controlType": control_type,
+        "selectors": {
+            "automationId": automation_id,
+            "name": name,
+            "controlType": control_type,
+        },
+    }
 
 
 def _window_binding(tmp_path: Path) -> Path:

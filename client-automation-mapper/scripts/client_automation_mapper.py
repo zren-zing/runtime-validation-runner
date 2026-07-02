@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import subprocess
 import sys
@@ -60,6 +61,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _discover_uia_command(args)
     if args.command == "discover-vision":
         return _discover_vision_command(args)
+    if args.command == "capture-session":
+        return _capture_session_command(args)
     if args.command == "validate":
         return _validate_command(args)
     if args.command == "assess-uia-coverage":
@@ -102,6 +105,17 @@ def _build_parser() -> argparse.ArgumentParser:
     discover_vision.add_argument("--fixture")
     discover_vision.add_argument("--output")
     discover_vision.add_argument("--debug-retain-raw", action="store_true")
+
+    capture_session = subparsers.add_parser("capture-session")
+    _add_automation_root(capture_session)
+    capture_session.add_argument("--exe")
+    capture_session.add_argument("--process-name")
+    capture_session.add_argument("--window-title")
+    capture_session.add_argument("--interval-s", type=float, default=2.0)
+    capture_session.add_argument("--timeout-s", type=float, default=30.0)
+    capture_session.add_argument("--max-captures", type=int, default=0)
+    capture_session.add_argument("--decision-script")
+    capture_session.add_argument("--no-write-locators", action="store_true")
 
     assess = subparsers.add_parser("assess-uia-coverage")
     _add_automation_root(assess)
@@ -230,6 +244,89 @@ def _discover_vision_command(args: argparse.Namespace) -> int:
         _emit(_discover_vision_payload("failed", window_binding, args.debug_retain_raw, [], [], [write_error]))
         return 1
     return 0
+
+
+def _capture_session_command(args: argparse.Namespace) -> int:
+    selector, selector_error = _live_target_selector(args)
+    if selector_error is not None:
+        _emit(_capture_session_payload("failed", [], [selector_error]))
+        return 1
+
+    root = Path(args.automation_root)
+    evidence_root = root / "evidence"
+    decisions, decision_error = _load_capture_decisions(args.decision_script)
+    if decision_error is not None:
+        _emit(_capture_session_payload("failed", [], [decision_error]))
+        return 1
+
+    saved_pages: list[dict[str, object]] = []
+    seen_fingerprints: set[str] = set()
+    sample_count = 0
+    try:
+        for candidates in _iter_capture_session_samples(
+            selector=selector,
+            window_title=args.window_title,
+            timeout_s=args.timeout_s,
+            interval_s=args.interval_s,
+            max_captures=args.max_captures,
+        ):
+            fingerprint = _fingerprint_candidates(candidates)
+            if fingerprint in seen_fingerprints:
+                continue
+            sample_count += 1
+            decision = _next_capture_decision(decisions, sample_count, candidates, fingerprint)
+            action = str(decision.get("action", "save"))
+            page_id = str(decision.get("pageId") or f"page-{sample_count:03d}")
+            if action == "stop":
+                break
+            if action == "skip":
+                seen_fingerprints.add(fingerprint)
+                continue
+            if action not in {"save", "merge"}:
+                raise ValueError(f"unsupported capture decision action: {action}")
+
+            evidence_path = evidence_root / f"{page_id}.uia.json"
+            payload = _capture_page_payload(page_id, fingerprint, candidates)
+            write_error = _write_json_file(evidence_path, payload)
+            if write_error is not None:
+                _emit(_capture_session_payload("failed", saved_pages, [write_error]))
+                return 1
+            if not args.no_write_locators:
+                locator_error = _merge_generated_locators(root, candidates)
+                if locator_error is not None:
+                    _emit(_capture_session_payload("failed", saved_pages, [locator_error]))
+                    return 1
+            page_entry = {
+                "pageId": page_id,
+                "fingerprint": fingerprint,
+                "candidateCount": len(candidates),
+                "evidence": _relative_name(root, evidence_path),
+                "action": action,
+            }
+            saved_pages.append(page_entry)
+            seen_fingerprints.add(fingerprint)
+            pages_error = _write_pages_yaml(root, saved_pages)
+            if pages_error is not None:
+                _emit(_capture_session_payload("failed", saved_pages, [pages_error]))
+                return 1
+    except Exception as exc:
+        _emit(_capture_session_payload("failed", saved_pages, [_error("capture-session", str(exc))]))
+        return 1
+
+    _emit(_capture_session_payload("passed", saved_pages, []))
+    return 0
+
+
+def _live_target_selector(args: argparse.Namespace) -> tuple[dict[str, str] | None, dict[str, str] | None]:
+    selected = [
+        ("exe", args.exe),
+        ("process-name", args.process_name),
+    ]
+    present = [(kind, value) for kind, value in selected if value]
+    if len(present) != 1:
+        return None, _error("target-selector", "choose exactly one target selector: --exe or --process-name")
+    kind, value = present[0]
+    return {"type": kind, "value": value}, None
 
 
 def _validate_command(args: argparse.Namespace) -> int:
@@ -666,6 +763,157 @@ def _discover_live_uia_candidates(
                 process.wait(timeout=5)
 
 
+def _iter_capture_session_samples(
+    *,
+    selector: Mapping[str, object] | None,
+    window_title: str | None,
+    timeout_s: float,
+    interval_s: float,
+    max_captures: int,
+) -> Iterable[list[dict[str, object]]]:
+    import time
+
+    capture_count = 0
+    while max_captures <= 0 or capture_count < max_captures:
+        candidates = _discover_live_uia_candidates(
+            selector=selector,
+            window_title=window_title,
+            timeout_s=timeout_s,
+        )
+        capture_count += 1
+        yield candidates
+        if max_captures > 0 and capture_count >= max_captures:
+            break
+        time.sleep(max(0.1, float(interval_s)))
+
+
+def _load_capture_decisions(path_value: str | None) -> tuple[list[dict[str, object]] | None, dict[str, str] | None]:
+    if path_value is None:
+        return None, None
+    path = Path(path_value)
+    if not path.is_file():
+        return None, _error(str(path), "decision script file is missing")
+    decisions: list[dict[str, object]] = []
+    try:
+        for index, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            loaded = json.loads(stripped)
+            if not isinstance(loaded, dict):
+                return None, _error(str(path), f"decision line {index} must be a JSON object")
+            decisions.append(loaded)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return None, _error(str(path), f"invalid decision script: {exc}")
+    return decisions, None
+
+
+def _next_capture_decision(
+    decisions: list[dict[str, object]] | None,
+    sample_count: int,
+    candidates: Sequence[Mapping[str, object]],
+    fingerprint: str,
+) -> dict[str, object]:
+    if decisions is not None:
+        if sample_count > len(decisions):
+            return {"action": "stop"}
+        return decisions[sample_count - 1]
+
+    print("")
+    print(f"New UIA page/state detected: fingerprint={fingerprint} candidates={len(candidates)}")
+    for candidate in candidates[:8]:
+        print(
+            "- "
+            + str(candidate.get("target", ""))
+            + " | "
+            + str(candidate.get("automationId", ""))
+            + " | "
+            + str(candidate.get("name", ""))
+            + " | "
+            + str(candidate.get("controlType", ""))
+        )
+    raw_action = input("Action [save/skip/merge/stop] (save): ").strip().lower() or "save"
+    if raw_action == "stop":
+        return {"action": "stop"}
+    if raw_action == "skip":
+        return {"action": "skip"}
+    page_id = input("Page id: ").strip()
+    if not page_id:
+        page_id = f"page-{sample_count:03d}"
+    return {"action": raw_action, "pageId": _slug(page_id)}
+
+
+def _fingerprint_candidates(candidates: Sequence[Mapping[str, object]]) -> str:
+    stable_parts: list[str] = []
+    for candidate in candidates:
+        automation_id = str(candidate.get("automationId") or "")
+        name = str(candidate.get("name") or "")
+        control_type = str(candidate.get("controlType") or "")
+        if automation_id or name or control_type:
+            stable_parts.append(f"{automation_id}|{name}|{control_type}")
+    digest = hashlib.sha256("\n".join(sorted(stable_parts)).encode("utf-8")).hexdigest()
+    return f"sha256:{digest}"
+
+
+def _capture_page_payload(
+    page_id: str,
+    fingerprint: str,
+    candidates: Sequence[Mapping[str, object]],
+) -> dict[str, object]:
+    return {
+        "apiVersion": API_VERSION,
+        "kind": "UiaPageCapture",
+        "pageId": page_id,
+        "fingerprint": fingerprint,
+        "capturedAt": datetime.now(UTC).isoformat(),
+        "candidateCount": len(candidates),
+        "candidates": list(candidates),
+    }
+
+
+def _write_pages_yaml(root: Path, pages: Sequence[Mapping[str, object]]) -> dict[str, str] | None:
+    payload = {
+        "apiVersion": API_VERSION,
+        "kind": "PageCaptureSet",
+        "metadata": {"id": "captured-pages"},
+        "pages": list(pages),
+    }
+    return _write_yaml_mapping(root / "pages.yaml", payload)
+
+
+def _merge_generated_locators(root: Path, candidates: Sequence[Mapping[str, object]]) -> dict[str, str] | None:
+    path = root / "locators.yaml"
+    if path.is_file():
+        payload, error = _load_yaml_mapping(path, "locators")
+        if error is not None:
+            return error
+    else:
+        payload = {
+            "apiVersion": API_VERSION,
+            "kind": "LocatorSet",
+            "metadata": {"id": "generated-locators"},
+            "locators": {},
+        }
+    locators = payload.get("locators")
+    if not isinstance(locators, dict):
+        return _error("locators.yaml", "locators section must be a mapping")
+    for candidate in candidates:
+        selectors = candidate.get("selectors")
+        if not isinstance(selectors, Mapping) or not selectors:
+            continue
+        target = str(candidate.get("target") or "")
+        if not target or target in locators:
+            continue
+        locators[target] = {
+            "uia": {
+                "target": target,
+                "selectors": dict(selectors),
+                "reviewState": ReviewState.GENERATED.value,
+            }
+        }
+    return _write_yaml_mapping(path, payload)
+
+
 def _wait_for_uia_window(
     *,
     auto: object,
@@ -858,30 +1106,7 @@ def _safe_visible(control: object, bounds: Mapping[str, int]) -> bool:
 
 
 def _write_generated_locators(root: Path, candidates: Sequence[Mapping[str, object]]) -> dict[str, str] | None:
-    root.mkdir(parents=True, exist_ok=True)
-    path = root / "locators.yaml"
-    locators: dict[str, object] = {}
-    for candidate in candidates:
-        selectors = candidate.get("selectors")
-        if not isinstance(selectors, Mapping) or not selectors:
-            continue
-        target = str(candidate.get("target") or "")
-        if not target or target in locators:
-            continue
-        locators[target] = {
-            "uia": {
-                "target": target,
-                "selectors": dict(selectors),
-                "reviewState": ReviewState.GENERATED.value,
-            }
-        }
-    payload = {
-        "apiVersion": API_VERSION,
-        "kind": "LocatorSet",
-        "metadata": {"id": "generated-locators"},
-        "locators": locators,
-    }
-    return _write_yaml_mapping(path, payload)
+    return _merge_generated_locators(root, candidates)
 
 
 def _load_window_binding(path: Path) -> tuple[dict[str, str], dict[str, str] | None]:
@@ -976,6 +1201,15 @@ def _write_yaml_mapping(path: Path, payload: Mapping[str, object]) -> dict[str, 
         path.write_text(yaml.safe_dump(dict(payload), sort_keys=False, allow_unicode=False), encoding="utf-8")
     except OSError as exc:
         return _error(path.name, f"failed to write file: {exc}")
+    return None
+
+
+def _write_json_file(path: Path, payload: Mapping[str, object]) -> dict[str, str] | None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(_json_text(payload), encoding="utf-8")
+    except OSError as exc:
+        return _error(str(path), f"failed to write file: {exc}")
     return None
 
 
@@ -1252,6 +1486,20 @@ def _discover_vision_payload(
         "candidate_count": len(candidates),
         "candidates": candidates,
         "artifacts": artifacts,
+        "errors": errors,
+    }
+
+
+def _capture_session_payload(
+    status: str,
+    pages: Sequence[Mapping[str, object]],
+    errors: list[dict[str, str]],
+) -> dict[str, object]:
+    return {
+        "command": "capture-session",
+        "status": status,
+        "page_count": len(pages),
+        "pages": list(pages),
         "errors": errors,
     }
 

@@ -29,6 +29,7 @@ Run commands from this skill directory or pass the script path explicitly.
 
 ```powershell
 python scripts/client_automation_mapper.py discover-uia --automation-root <root> --process-name <name> --fixture <uia-json>
+python scripts/client_automation_mapper.py capture-session --automation-root <root> --exe <client-executable>
 python scripts/client_automation_mapper.py discover-vision --automation-root <root> --window-binding <binding-json> --fixture <vision-json>
 python scripts/client_automation_mapper.py validate --automation-root <root> --all --ci
 python scripts/client_automation_mapper.py assess-uia-coverage --automation-root <root> --all --fixture <coverage-json>
@@ -39,10 +40,16 @@ python scripts/client_automation_mapper.py scrub-evidence --automation-root <roo
 ```
 
 Discovery commands currently use fixture JSON for deterministic candidate
-generation. `discover-uia` requires exactly one target selector:
-`--exe`, `--process-name`, or `--window-binding`. `discover-vision` requires a
-window binding and blocks restricted/raw artifacts unless `--debug-retain-raw`
-is explicit.
+generation. `discover-uia` can also collect live UIA candidates when no fixture
+is supplied. It requires exactly one target selector: `--exe`,
+`--process-name`, or `--window-binding`.
+
+Use `capture-session` for manual navigation plus automatic capture. The user
+drives the client UI; the mapper polls UIA, detects new page fingerprints, asks
+whether to save, skip, merge, or stop, and writes `pages.yaml`,
+`evidence/<page>.uia.json`, and generated locator candidates.
+`discover-vision` requires a window binding and blocks restricted/raw artifacts
+unless `--debug-retain-raw` is explicit.
 
 Use `mark-reviewed --lane flow --flow <flow-name> --target <target>` only when
 the named flow directly contains the target. The command fails closed when the
