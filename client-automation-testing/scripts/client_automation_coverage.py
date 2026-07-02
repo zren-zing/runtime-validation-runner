@@ -25,6 +25,7 @@ ALLOWED_COVERAGE_STATUSES = frozenset(
         "uia-not-exposed",
         "uia-ambiguous",
         "action-unsupported",
+        "physical-input-required",
         "assertion-unobservable",
         "weak-coverage",
         "vision-fallback-missing",
@@ -32,6 +33,7 @@ ALLOWED_COVERAGE_STATUSES = frozenset(
 )
 
 LEGACY_BASELINE_ACTION = "assert"
+PHYSICAL_INPUT_ACTIONS = frozenset({"right_click", "double_click", "drag"})
 
 FallbackIdentity = tuple[str, str, str, str, str, str, str | None]
 CoverageIdentity = tuple[str, str, str, str | None, str, str, str | None, str | None]
@@ -151,6 +153,8 @@ def _evaluate_step(
         return _entry(scenario, variant_profile, step, "uia-not-exposed", "target is not exposed through UIA")
     if fact.candidate_count > 1:
         return _entry(scenario, variant_profile, step, "uia-ambiguous", "target matched multiple UIA candidates")
+    if step.action in PHYSICAL_INPUT_ACTIONS:
+        return _entry(scenario, variant_profile, step, "physical-input-required", "physical input action is metadata-only")
     if step.action in MUTATING_ACTIONS and not fact.supports_action:
         return _entry(scenario, variant_profile, step, "action-unsupported", "UIA action is unsupported")
     if _observability_required(step.action) and not fact.assertion_observable:

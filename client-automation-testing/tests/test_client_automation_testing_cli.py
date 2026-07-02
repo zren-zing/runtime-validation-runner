@@ -1,5 +1,6 @@
 ﻿from __future__ import annotations
 
+import importlib
 import json
 import subprocess
 import sys
@@ -16,6 +17,17 @@ for skill_name in ("client-automation-testing", "client-automation-mapper", "run
     sys.path[:] = [path for path in sys.path if path != skill_path]
 sys.path.insert(0, str(SKILL_ROOT))
 from scripts.client_automation_testing import main
+
+
+def _reload_testing_module():
+    for module_name in list(sys.modules):
+        if module_name == "scripts" or module_name.startswith("scripts."):
+            del sys.modules[module_name]
+    for skill_name in ("client-automation-testing", "client-automation-mapper", "runtime-validation-runner-v2"):
+        skill_path = str(REPO_ROOT / skill_name)
+        sys.path[:] = [path for path in sys.path if path != skill_path]
+    sys.path.insert(0, str(SKILL_ROOT))
+    return importlib.import_module("scripts.client_automation_testing")
 
 
 def test_validate_passes_for_all_scenarios(tmp_path: Path, capsys) -> None:
@@ -576,6 +588,211 @@ def test_run_output_write_failure_exits_structured_config_error(tmp_path: Path, 
     assert payload["config_error"]["path"].endswith("result.json")
 
 
+def test_run_live_writes_feedback_output_for_missing_live_target(tmp_path: Path, capsys, monkeypatch) -> None:
+    root = _automation_root(tmp_path)
+    feedback = tmp_path / "map-feedback.json"
+
+    class FakeDriver:
+        def perform(self, step):
+            return {
+                "status": "failed",
+                "reason": "target was not present",
+                "feedbackStatus": "locator-missing",
+                "requestedMapperAction": "capture-state",
+            }
+
+    testing_module = _reload_testing_module()
+    monkeypatch.setattr(testing_module, "_live_driver_from_args", lambda args: FakeDriver())
+
+    exit_code = testing_module.main(
+        [
+            "run",
+            "--automation-root",
+            str(root),
+            "--scenario",
+            str(root / "scenarios" / "login.yaml"),
+            "--environment",
+            "local",
+            "--live",
+            "--window-binding-id",
+            "binding-001",
+            "--feedback-output",
+            str(feedback),
+        ]
+    )
+
+    payload = _stdout_json(capsys)
+    feedback_payload = json.loads(feedback.read_text(encoding="utf-8"))
+    assert exit_code == 1
+    assert payload["mode"] == "live"
+    assert payload["status"] == "failed-coverage"
+    assert feedback_payload["scenarioId"] == "login"
+    assert feedback_payload["runId"] == payload["runId"]
+    assert feedback_payload["windowBindingId"] == "binding-001"
+    assert feedback_payload["sourceHashes"] == payload["diagnostics"]["sourceHashes"]
+    assert feedback_payload["events"][0]["status"] == "locator-missing"
+
+
+def test_run_live_pass_path_exits_zero(tmp_path: Path, capsys, monkeypatch) -> None:
+    root = _automation_root(tmp_path)
+
+    class FakeDriver:
+        def perform(self, step):
+            return {"status": "passed"}
+
+    testing_module = _reload_testing_module()
+    monkeypatch.setattr(testing_module, "_live_driver_from_args", lambda args: FakeDriver())
+
+    exit_code = testing_module.main(
+        [
+            "run",
+            "--automation-root",
+            str(root),
+            "--scenario",
+            str(root / "scenarios" / "login.yaml"),
+            "--environment",
+            "local",
+            "--live",
+        ]
+    )
+
+    payload = _stdout_json(capsys)
+    assert exit_code == 0
+    assert payload["mode"] == "live"
+    assert payload["status"] == "passed"
+    assert payload["ciVerdict"] == "pass"
+    assert payload["feedbackEvents"] == []
+
+
+def test_run_live_compile_failure_returns_live_envelope_without_driver(
+    tmp_path: Path,
+    capsys,
+    monkeypatch,
+) -> None:
+    root = _automation_root(tmp_path)
+    (root / "flows.yaml").unlink()
+
+    testing_module = _reload_testing_module()
+
+    def fail_if_driver_requested(args):
+        raise AssertionError("live driver should not be created for compile failures")
+
+    monkeypatch.setattr(testing_module, "_live_driver_from_args", fail_if_driver_requested)
+
+    exit_code = testing_module.main(
+        [
+            "run",
+            "--automation-root",
+            str(root),
+            "--scenario",
+            str(root / "scenarios" / "login.yaml"),
+            "--environment",
+            "local",
+            "--live",
+            "--window-binding-id",
+            "binding-001",
+        ]
+    )
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert payload["mode"] == "live"
+    assert payload["windowBindingId"] == "binding-001"
+    assert payload["physicalInput"] == {"used": False}
+    assert payload["feedbackEvents"] == []
+    assert payload["diagnostics"]["errors"]
+    from scripts.client_automation_live import _run_id as live_run_id
+
+    assert payload["runId"] == live_run_id("login", "local", payload["diagnostics"]["sourceHashes"])
+
+
+def test_run_live_missing_runtime_config_exits_config_error_with_live_envelope(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+
+    exit_code = main(
+        [
+            "run",
+            "--automation-root",
+            str(root),
+            "--scenario",
+            str(root / "scenarios" / "login.yaml"),
+            "--environment",
+            "local",
+            "--live",
+            "--window-binding-id",
+            "binding-001",
+            "--runtime-config",
+            str(tmp_path / "missing.yaml"),
+        ]
+    )
+
+    assert exit_code == 2
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert payload["command"] == "run"
+    assert payload["mode"] == "live"
+    assert payload["windowBindingId"] == "binding-001"
+    assert payload["physicalInput"] == {"used": False}
+    assert payload["feedbackEvents"] == []
+    assert payload["config_error"]["path"].endswith("missing.yaml")
+    assert "missing" in payload["config_error"]["message"]
+
+
+def test_run_live_feedback_write_failure_exits_structured_config_error(
+    tmp_path: Path,
+    capsys,
+    monkeypatch,
+) -> None:
+    root = _automation_root(tmp_path)
+    feedback = tmp_path / "map-feedback.json"
+
+    class FakeDriver:
+        def perform(self, step):
+            return {
+                "status": "failed",
+                "reason": "target was not present",
+                "feedbackStatus": "locator-missing",
+                "requestedMapperAction": "capture-state",
+            }
+
+    testing_module = _reload_testing_module()
+
+    def fail_write_feedback(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(testing_module, "_live_driver_from_args", lambda args: FakeDriver())
+    monkeypatch.setattr(testing_module, "write_feedback", fail_write_feedback)
+
+    exit_code = testing_module.main(
+        [
+            "run",
+            "--automation-root",
+            str(root),
+            "--scenario",
+            str(root / "scenarios" / "login.yaml"),
+            "--environment",
+            "local",
+            "--live",
+            "--window-binding-id",
+            "binding-001",
+            "--feedback-output",
+            str(feedback),
+        ]
+    )
+
+    assert exit_code == 2
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert payload["command"] == "run"
+    assert payload["mode"] == "live"
+    assert payload["windowBindingId"] == "binding-001"
+    assert payload["physicalInput"] == {"used": False}
+    assert payload["feedbackEvents"] == []
+    assert payload["config_error"]["path"] == str(feedback)
+    assert payload["config_error"]["message"] == "failed to write feedback: disk full"
+
+
 def test_run_missing_runtime_config_exits_structured_config_error(tmp_path: Path, capsys) -> None:
     root = _automation_root(tmp_path)
 
@@ -913,6 +1130,31 @@ def test_run_visual_coverage_gap_failing_vision_fallback_fails_coverage(tmp_path
 
 def test_run_invalid_fixture_json_exits_structured_config_error(tmp_path: Path, capsys) -> None:
     root = _automation_root(tmp_path)
+
+    exit_code = main(
+        [
+            "run",
+            "--automation-root",
+            str(root),
+            "--scenario",
+            str(root / "scenarios" / "login.yaml"),
+            "--environment",
+            "local",
+            "--fixture",
+            "{invalid",
+        ]
+    )
+
+    assert exit_code == 2
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert payload["command"] == "run"
+    assert payload["config_error"]["path"] == "fixture"
+
+
+def test_run_invalid_fixture_json_wins_over_non_live_compile_errors(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    (root / "flows.yaml").unlink()
 
     exit_code = main(
         [

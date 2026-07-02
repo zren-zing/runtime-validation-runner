@@ -28,6 +28,8 @@ from scripts.client_automation_contracts import (
     load_locator_set_yaml,
     load_scenario_yaml,
 )
+from scripts.client_automation_feedback import write_feedback
+from scripts.client_automation_live import LiveRunConfig, execute_live_steps, _run_id as _live_run_id
 
 
 SENSITIVE_KEY_RE = re.compile(r"(password|token|secret|apikey)", re.IGNORECASE)
@@ -63,6 +65,17 @@ class ValidationErrorItem:
 
     def to_json(self) -> dict[str, str]:
         return {"path": self.path, "message": self.message}
+
+
+@dataclass(frozen=True, slots=True)
+class _UnavailableLiveDriver:
+    def perform(self, step: CompiledStep) -> Mapping[str, object]:
+        return {
+            "status": "failed",
+            "reason": "live UIA driver is not available in this task",
+            "feedbackStatus": "live-driver-unavailable",
+            "requestedMapperAction": "inspect-live-step",
+        }
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -106,6 +119,9 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--runtime-config")
     run.add_argument("--output-dir")
     run.add_argument("--fixture")
+    run.add_argument("--live", action="store_true")
+    run.add_argument("--window-binding-id")
+    run.add_argument("--feedback-output")
     return parser
 
 
@@ -279,13 +295,23 @@ def _compile_command(args: argparse.Namespace) -> int:
 def _run_command(args: argparse.Namespace) -> int:
     runtime_config, runtime_config_error = _load_runtime_config(args.runtime_config)
     if runtime_config_error is not None:
-        _emit(_config_error_payload("run", runtime_config_error))
+        _emit(
+            _config_error_payload(
+                "run",
+                runtime_config_error,
+                live=args.live,
+                window_binding_id=args.window_binding_id,
+            )
+        )
         return 2
 
-    fixture, fixture_error = _load_fixture(args.fixture)
-    if fixture_error is not None:
-        _emit(_config_error_payload("run", fixture_error))
-        return 2
+    if not args.live:
+        fixture, fixture_error = _load_fixture(args.fixture)
+        if fixture_error is not None:
+            _emit(_config_error_payload("run", fixture_error))
+            return 2
+    else:
+        fixture = None
 
     result = _load_and_compile_selected(Path(args.automation_root), args.scenario, False)
     if result["errors"]:
@@ -294,6 +320,8 @@ def _run_command(args: argparse.Namespace) -> int:
             scenario=args.scenario,
             source_hashes=result["source_hashes"],
             errors=result["errors"],
+            live=args.live,
+            window_binding_id=args.window_binding_id,
         )
         return _emit_or_write_run_result(args, payload, 1)
 
@@ -304,9 +332,15 @@ def _run_command(args: argparse.Namespace) -> int:
             scenario=args.scenario,
             source_hashes=result["source_hashes"],
             errors=[_error("scenario", "run requires exactly one compiled scenario")],
+            live=args.live,
+            window_binding_id=args.window_binding_id,
         )
         return _emit_or_write_run_result(args, payload, 1)
 
+    if args.live:
+        return _run_live_command(args, result, compiled[0])
+
+    assert fixture is not None
     payload = _execute_fixture_run(
         compiled[0],
         source_hashes=result["source_hashes"],
@@ -316,6 +350,52 @@ def _run_command(args: argparse.Namespace) -> int:
     )
     exit_code = 0 if payload["ciVerdict"] == "pass" else 1
     return _emit_or_write_run_result(args, payload, exit_code)
+
+
+def _run_live_command(
+    args: argparse.Namespace,
+    result: Mapping[str, object],
+    compiled_item: Mapping[str, object],
+) -> int:
+    scenario = compiled_item["scenario"]
+    steps = compiled_item["steps"]
+    assert isinstance(scenario, ScenarioDefinitionV1)
+    payload = execute_live_steps(
+        steps=steps,
+        scenario_id=scenario.scenario_id,
+        environment=args.environment,
+        source_hashes=result["source_hashes"],
+        config=LiveRunConfig(window_binding_id=args.window_binding_id),
+        driver=_live_driver_from_args(args),
+    )
+    feedback_events = payload.get("feedbackEvents")
+    if args.feedback_output and isinstance(feedback_events, list) and feedback_events:
+        try:
+            write_feedback(
+                Path(args.feedback_output),
+                scenario_id=scenario.scenario_id,
+                run_id=str(payload["runId"]),
+                window_binding_id=args.window_binding_id or "",
+                source_hashes=result["source_hashes"],
+                events=feedback_events,
+            )
+        except (OSError, ValueError) as exc:
+            _emit(
+                _config_error_payload(
+                    "run",
+                    _error(args.feedback_output, f"failed to write feedback: {exc}"),
+                    live=True,
+                    window_binding_id=args.window_binding_id,
+                )
+            )
+            return 2
+
+    exit_code = 0 if payload["ciVerdict"] == "pass" else 1
+    return _emit_or_write_run_result(args, payload, exit_code)
+
+
+def _live_driver_from_args(args: argparse.Namespace):
+    return _UnavailableLiveDriver()
 
 
 def _scan_secrets_command(args: argparse.Namespace) -> int:
@@ -566,12 +646,15 @@ def _compile_failure_result(
     scenario: str,
     source_hashes: Mapping[str, str],
     errors: object,
+    live: bool = False,
+    window_binding_id: str | None = None,
 ) -> dict[str, object]:
     scenario_id = Path(scenario).stem if scenario else ""
-    return {
+    run_id = _live_run_id(scenario_id, environment, source_hashes) if live else _run_id(scenario_id, environment, source_hashes)
+    payload = {
         "apiVersion": API_VERSION,
         "command": "run",
-        "runId": _run_id(scenario_id, environment, source_hashes),
+        "runId": run_id,
         "scenarioId": scenario_id,
         "status": "failed",
         "executionStatus": "failed",
@@ -588,6 +671,16 @@ def _compile_failure_result(
         },
         "redaction": {"enabled": True, "ruleset": API_VERSION},
     }
+    if live:
+        payload.update(
+            {
+                "mode": "live",
+                "windowBindingId": window_binding_id,
+                "physicalInput": {"used": False},
+                "feedbackEvents": [],
+            }
+        )
+    return payload
 
 
 def _run_id(scenario_id: str, environment: str, source_hashes: Mapping[str, str]) -> str:
@@ -611,12 +704,28 @@ def _emit_or_write_run_result(args: argparse.Namespace, payload: Mapping[str, ob
     return exit_code
 
 
-def _config_error_payload(command: str, error: Mapping[str, str]) -> dict[str, object]:
-    return {
+def _config_error_payload(
+    command: str,
+    error: Mapping[str, str],
+    *,
+    live: bool = False,
+    window_binding_id: str | None = None,
+) -> dict[str, object]:
+    payload = {
         "status": "failed",
         "command": command,
         "config_error": dict(error),
     }
+    if live:
+        payload.update(
+            {
+                "mode": "live",
+                "windowBindingId": window_binding_id,
+                "physicalInput": {"used": False},
+                "feedbackEvents": [],
+            }
+        )
+    return payload
 
 
 def _load_and_compile_selected(root: Path, scenario: str | None, all_scenarios: bool) -> dict[str, object]:

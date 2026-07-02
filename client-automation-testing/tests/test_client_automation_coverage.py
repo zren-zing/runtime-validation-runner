@@ -43,6 +43,7 @@ def test_allowed_statuses_match_documented_coverage_statuses() -> None:
             "uia-not-exposed",
             "uia-ambiguous",
             "action-unsupported",
+            "physical-input-required",
             "assertion-unobservable",
             "weak-coverage",
             "vision-fallback-missing",
@@ -127,6 +128,18 @@ def test_evaluate_coverage_produces_deterministic_statuses_for_compiled_steps() 
         "covered-by-vision-fallback",
         "vision-fallback-missing",
     )
+
+
+def test_evaluate_coverage_reports_physical_input_actions_as_not_automatable() -> None:
+    entries = evaluate_coverage(
+        scenario="login",
+        variantProfile="compact",
+        compiled_steps=(_step("open-menu", "right_click", "device-node"),),
+        discovery_results={"device-node": _fact(supports_action=True)},
+    )
+
+    assert entries[0].status == "physical-input-required"
+    assert entries[0].reason == "physical input action is metadata-only"
 
 
 def test_evaluate_coverage_accepts_discovery_result_dicts() -> None:

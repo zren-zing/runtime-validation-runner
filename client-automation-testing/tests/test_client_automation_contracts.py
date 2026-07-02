@@ -58,6 +58,24 @@ def test_vision_rejects_mutating_actions(action: str) -> None:
         validate_driver_action("vision", action)
 
 
+def test_right_click_and_double_click_are_uia_actions() -> None:
+    assert driver_supports_action("uia", "right_click")
+    assert driver_supports_action("uia", "double_click")
+
+
+def test_vision_cannot_perform_physical_input_actions() -> None:
+    assert not driver_supports_action("vision", "right_click")
+    assert not driver_supports_action("vision", "double_click")
+
+
+def test_parse_right_click_and_double_click_steps() -> None:
+    right_click = FlowStepDefinition(stepId="open-menu", action="right_click", target="device-node", via="uia")
+    double_click = FlowStepDefinition(stepId="open-item", action="double_click", target="device-node", via="uia")
+
+    assert right_click.action == "right_click"
+    assert double_click.action == "double_click"
+
+
 @pytest.mark.parametrize("action", ["wait", "assert", "screenshot"])
 def test_vision_accepts_visual_proof_actions(action: str) -> None:
     assert validate_driver_action("vision", action) == action

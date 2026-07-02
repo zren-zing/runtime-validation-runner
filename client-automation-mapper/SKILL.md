@@ -37,6 +37,8 @@ python scripts/client_automation_mapper.py validate-vision --automation-root <ro
 python scripts/client_automation_mapper.py mark-reviewed --automation-root <root> --target <target> --lane uia
 python scripts/client_automation_mapper.py doctor --automation-root <root> --target <target>
 python scripts/client_automation_mapper.py scrub-evidence --automation-root <root> --check
+python scripts/client_automation_mapper.py apply-feedback --automation-root <root> --feedback <map-feedback.json> --output <map-patch.json>
+python scripts/client_automation_mapper.py capture-state --automation-root <root> --fixture <state-fixture.json> --reason <reason> --output <state-capture.json>
 ```
 
 Discovery commands currently use fixture JSON for deterministic candidate
@@ -50,6 +52,16 @@ whether to save, skip, merge, or stop, and writes `pages.yaml`,
 `evidence/<page>.uia.json`, and generated locator candidates.
 `discover-vision` requires a window binding and blocks restricted/raw artifacts
 unless `--debug-retain-raw` is explicit.
+
+Use `apply-feedback` after `client-automation-testing run --live` reports
+coverage gaps. It consumes `map-feedback.json` and writes a generated
+`map-patch.json` for review. Generated patches must not silently promote
+locators, flows, or assertions to reviewed state.
+
+Use `capture-state` for targeted dynamic-state capture such as menus, dialogs,
+dropdowns, expanded panels, or newly visible regions. The current command shape
+uses fixture input for deterministic verification; live capture must still stay
+within UIA plus proof-only vision and must preserve reviewed map content.
 
 Use `mark-reviewed --lane flow --flow <flow-name> --target <target>` only when
 the named flow directly contains the target. The command fails closed when the

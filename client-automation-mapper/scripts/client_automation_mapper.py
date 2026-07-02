@@ -32,6 +32,7 @@ from scripts.client_automation_contracts import (
     load_scenario_yaml,
 )
 from scripts.client_automation_coverage import CoverageEntry, evaluate_coverage
+from scripts.client_automation_feedback import load_feedback, map_patch_from_feedback
 
 
 PASSING_COVERAGE_STATUSES = frozenset(
@@ -63,6 +64,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _discover_vision_command(args)
     if args.command == "capture-session":
         return _capture_session_command(args)
+    if args.command == "capture-state":
+        return _capture_state_command(args)
+    if args.command == "apply-feedback":
+        return _apply_feedback_command(args)
     if args.command == "validate":
         return _validate_command(args)
     if args.command == "assess-uia-coverage":
@@ -91,6 +96,7 @@ def _build_parser() -> argparse.ArgumentParser:
     discover_uia = subparsers.add_parser("discover-uia")
     _add_automation_root(discover_uia)
     discover_uia.add_argument("--exe")
+    discover_uia.add_argument("--pid", type=int)
     discover_uia.add_argument("--process-name")
     discover_uia.add_argument("--window-binding")
     discover_uia.add_argument("--fixture")
@@ -109,6 +115,7 @@ def _build_parser() -> argparse.ArgumentParser:
     capture_session = subparsers.add_parser("capture-session")
     _add_automation_root(capture_session)
     capture_session.add_argument("--exe")
+    capture_session.add_argument("--pid", type=int)
     capture_session.add_argument("--process-name")
     capture_session.add_argument("--window-title")
     capture_session.add_argument("--interval-s", type=float, default=2.0)
@@ -116,6 +123,17 @@ def _build_parser() -> argparse.ArgumentParser:
     capture_session.add_argument("--max-captures", type=int, default=0)
     capture_session.add_argument("--decision-script")
     capture_session.add_argument("--no-write-locators", action="store_true")
+
+    capture_state = subparsers.add_parser("capture-state")
+    _add_automation_root(capture_state)
+    capture_state.add_argument("--fixture")
+    capture_state.add_argument("--reason", required=True)
+    capture_state.add_argument("--output", required=True)
+
+    apply_feedback = subparsers.add_parser("apply-feedback")
+    _add_automation_root(apply_feedback)
+    apply_feedback.add_argument("--feedback", required=True)
+    apply_feedback.add_argument("--output", required=True)
 
     assess = subparsers.add_parser("assess-uia-coverage")
     _add_automation_root(assess)
@@ -259,17 +277,28 @@ def _capture_session_command(args: argparse.Namespace) -> int:
         _emit(_capture_session_payload("failed", [], [decision_error]))
         return 1
 
-    saved_pages: list[dict[str, object]] = []
-    seen_fingerprints: set[str] = set()
+    saved_pages = _load_existing_pages(root)
+    seen_fingerprints = {
+        str(page.get("fingerprint"))
+        for page in saved_pages
+        if page.get("fingerprint")
+    }
     sample_count = 0
     try:
-        for candidates in _iter_capture_session_samples(
+        sample_iter = _iter_capture_session_samples(
             selector=selector,
             window_title=args.window_title,
             timeout_s=args.timeout_s,
             interval_s=args.interval_s,
             max_captures=args.max_captures,
-        ):
+        )
+        while True:
+            try:
+                candidates = next(sample_iter)
+            except StopIteration:
+                break
+            except KeyboardInterrupt:
+                break
             fingerprint = _fingerprint_candidates(candidates)
             if fingerprint in seen_fingerprints:
                 continue
@@ -309,6 +338,8 @@ def _capture_session_command(args: argparse.Namespace) -> int:
             if pages_error is not None:
                 _emit(_capture_session_payload("failed", saved_pages, [pages_error]))
                 return 1
+    except KeyboardInterrupt:
+        pass
     except Exception as exc:
         _emit(_capture_session_payload("failed", saved_pages, [_error("capture-session", str(exc))]))
         return 1
@@ -317,16 +348,135 @@ def _capture_session_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def _capture_state_command(args: argparse.Namespace) -> int:
+    if not args.fixture:
+        _emit(
+            {
+                "command": "capture-state",
+                "status": "failed",
+                "errors": [_error("fixture", "capture-state requires --fixture for deterministic capture")],
+            }
+        )
+        return 1
+
+    fixture, fixture_error = _load_fixture(Path(args.fixture))
+    if fixture_error is not None:
+        _emit({"command": "capture-state", "status": "failed", "errors": [fixture_error]})
+        return 1
+
+    candidates = _fixture_sequence(fixture, "candidates")
+    payload = {
+        "command": "capture-state",
+        "status": "passed",
+        "reason": args.reason,
+        "candidate_count": len(candidates),
+        "candidates": candidates,
+        "errors": [],
+    }
+    write_error = _write_json_file(Path(args.output), payload)
+    if write_error is not None:
+        _emit({"command": "capture-state", "status": "failed", "errors": [write_error]})
+        return 1
+    return 0
+
+
 def _live_target_selector(args: argparse.Namespace) -> tuple[dict[str, str] | None, dict[str, str] | None]:
     selected = [
         ("exe", args.exe),
+        ("pid", args.pid),
         ("process-name", args.process_name),
     ]
     present = [(kind, value) for kind, value in selected if value]
     if len(present) != 1:
-        return None, _error("target-selector", "choose exactly one target selector: --exe or --process-name")
+        return None, _error("target-selector", "choose exactly one target selector: --exe, --pid, or --process-name")
     kind, value = present[0]
     return {"type": kind, "value": value}, None
+
+
+def _load_existing_pages(root: Path) -> list[dict[str, object]]:
+    path = root / "pages.yaml"
+    if not path.is_file():
+        return []
+    payload, error = _load_yaml_mapping(path, "pages")
+    if error is not None:
+        return []
+    pages = payload.get("pages")
+    if not isinstance(pages, list):
+        return []
+    return [dict(page) for page in pages if isinstance(page, Mapping)]
+
+
+def _apply_feedback_command(args: argparse.Namespace) -> int:
+    feedback, error = load_feedback(Path(args.feedback))
+    if error is not None:
+        _emit({"command": "apply-feedback", "status": "failed", "errors": [error]})
+        return 1
+    freshness_error = _feedback_freshness_error(Path(args.automation_root), feedback)
+    if freshness_error is not None:
+        _emit({"command": "apply-feedback", "status": "failed", "errors": [freshness_error]})
+        return 1
+    payload = map_patch_from_feedback(feedback)
+    write_error = _write_json_file(Path(args.output), payload)
+    if write_error is not None:
+        _emit({"command": "apply-feedback", "status": "failed", "errors": [write_error]})
+        return 1
+    return 0
+
+
+def _feedback_freshness_error(root: Path, feedback: Mapping[str, object]) -> dict[str, str] | None:
+    expected = feedback.get("sourceHashes")
+    if expected is None:
+        return _error("sourceHashes", "feedback requires sourceHashes")
+    if not isinstance(expected, Mapping):
+        return _error("sourceHashes", "feedback sourceHashes must be a mapping")
+
+    current, error = _current_source_hashes(root)
+    if error is not None:
+        return error
+    expected_paths = {str(path) for path in expected}
+    current_paths = set(current)
+    if expected_paths != current_paths:
+        missing = sorted(current_paths - expected_paths)
+        extra = sorted(expected_paths - current_paths)
+        parts = []
+        if missing:
+            parts.append(f"missing: {', '.join(missing)}")
+        if extra:
+            parts.append(f"unknown: {', '.join(extra)}")
+        return _error("sourceHashes", f"incomplete feedback sourceHashes ({'; '.join(parts)})")
+    mismatches = [
+        str(path)
+        for path, expected_hash in sorted(expected.items())
+        if current.get(str(path)) != expected_hash
+    ]
+    if mismatches:
+        return _error("sourceHashes", f"stale feedback sourceHashes for: {', '.join(mismatches)}")
+    return None
+
+
+def _current_source_hashes(root: Path) -> tuple[dict[str, str], dict[str, str] | None]:
+    if not root.is_dir():
+        return {}, _error(str(root), "automation root is missing or not a directory")
+
+    relative_paths = ["locators.yaml", "flows.yaml"]
+    scenario_root = root / "scenarios"
+    if scenario_root.is_dir():
+        relative_paths.extend(
+            path.relative_to(root).as_posix()
+            for path in sorted(scenario_root.glob("*.yaml"))
+        )
+
+    hashes: dict[str, str] = {}
+    for relative_path in relative_paths:
+        path = root / relative_path
+        if not path.is_file():
+            return {}, _error(relative_path, f"missing required file: {relative_path}")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return {}, _error(relative_path, f"failed to read file: {exc}")
+        hashes[relative_path] = f"sha256:{hashlib.sha256(text.encode('utf-8')).hexdigest()}"
+    return hashes, None
 
 
 def _validate_command(args: argparse.Namespace) -> int:
@@ -696,6 +846,7 @@ def _load_fixture(path: Path) -> tuple[Mapping[str, object] | None, dict[str, st
 def _target_selector(args: argparse.Namespace) -> tuple[dict[str, str] | None, dict[str, str] | None]:
     selected = [
         ("exe", args.exe),
+        ("pid", args.pid),
         ("process-name", args.process_name),
         ("window-binding", args.window_binding),
     ]
@@ -741,6 +892,13 @@ def _discover_live_uia_candidates(
                 title_pattern=window_title,
                 timeout_s=timeout_s,
             )
+        elif selector_type == "pid":
+            window = _wait_for_uia_window(
+                auto=auto,
+                process_id=int(selector_value),
+                title_pattern=window_title,
+                timeout_s=timeout_s,
+            )
         elif selector_type == "process-name":
             window = _wait_for_uia_window(
                 auto=auto,
@@ -749,7 +907,7 @@ def _discover_live_uia_candidates(
                 timeout_s=timeout_s,
             )
         else:
-            raise ValueError("live discover-uia supports --exe or --process-name")
+            raise ValueError("live discover-uia supports --exe, --pid, or --process-name")
         if window is None:
             raise RuntimeError("target window was not found")
         return _walk_uia_candidates(window)
@@ -956,7 +1114,7 @@ def _window_matches(
             return False
         if process_name:
             executable = str(getattr(window, "ProcessName", "") or "")
-            if executable and executable.lower() != process_name.lower():
+            if not executable or executable.lower() != process_name.lower():
                 return False
         title = str(getattr(window, "Name", "") or "")
     except Exception:

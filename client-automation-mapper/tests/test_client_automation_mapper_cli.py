@@ -1,5 +1,6 @@
 ﻿from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -76,6 +77,19 @@ def test_assess_uia_coverage_passes_for_covered_entries(tmp_path: Path, capsys) 
     assert payload["command"] == "assess-uia-coverage"
     assert payload["status"] == "passed"
     assert [entry["status"] for entry in payload["entries"]] == ["covered"]
+
+
+def test_assess_uia_coverage_blocks_physical_input_actions(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path, action="right_click")
+    fixture = _fixture(tmp_path, {"submit-button": {"exposed": True, "candidate_count": 1, "supports_action": True}})
+
+    exit_code = main(["assess-uia-coverage", "--automation-root", str(root), "--all", "--fixture", str(fixture)])
+
+    payload = _stdout_json(capsys)
+    assert exit_code == 1
+    assert payload["command"] == "assess-uia-coverage"
+    assert payload["status"] == "failed"
+    assert payload["entries"][0]["status"] == "physical-input-required"
 
 
 def test_assess_uia_coverage_accepts_window_binding(tmp_path: Path, capsys) -> None:
@@ -677,6 +691,661 @@ def test_capture_session_deduplicates_seen_fingerprints(
     payload = _stdout_json(capsys)
     assert len(payload["pages"]) == 1
     assert payload["pages"][0]["pageId"] == "login"
+
+
+def test_capture_session_accepts_pid_selector(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    decisions = tmp_path / "decisions.jsonl"
+    decisions.write_text(json.dumps({"action": "save", "pageId": "login"}) + "\n", encoding="utf-8")
+    login_sample = [_candidate("login-submit-button", "login.submit.button", "Login submit button", "ButtonControl")]
+    captured_selector: dict[str, object] = {}
+
+    def fake_samples(**kwargs):
+        captured_selector.update(kwargs["selector"])
+        return iter([login_sample])
+
+    monkeypatch.setattr(mapper_module, "_iter_capture_session_samples", fake_samples)
+
+    exit_code = main(
+        [
+            "capture-session",
+            "--automation-root",
+            str(root),
+            "--pid",
+            "1234",
+            "--decision-script",
+            str(decisions),
+        ]
+    )
+
+    assert exit_code == 0
+    assert captured_selector == {"type": "pid", "value": 1234}
+    payload = _stdout_json(capsys)
+    assert payload["pages"][0]["pageId"] == "login"
+
+
+def test_capture_state_fixture_success_writes_candidates(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    candidates = [
+        {"target": "submit-button", "automationId": "submit"},
+        {"target": "cancel-button", "automationId": "cancel"},
+    ]
+    fixture = _fixture(tmp_path, {"candidates": candidates})
+    output = tmp_path / "reports" / "capture-state.json"
+
+    exit_code = main(
+        [
+            "capture-state",
+            "--automation-root",
+            str(root),
+            "--fixture",
+            str(fixture),
+            "--reason",
+            "dynamic menu changed",
+            "--output",
+            str(output),
+        ]
+    )
+
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert exit_code == 0
+    assert capsys.readouterr().out == ""
+    assert payload == {
+        "command": "capture-state",
+        "status": "passed",
+        "reason": "dynamic menu changed",
+        "candidate_count": 2,
+        "candidates": candidates,
+        "errors": [],
+    }
+
+
+def test_capture_state_missing_fixture_arg_emits_structured_error(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    output = tmp_path / "capture-state.json"
+
+    exit_code = main(
+        [
+            "capture-state",
+            "--automation-root",
+            str(root),
+            "--reason",
+            "dynamic menu changed",
+            "--output",
+            str(output),
+        ]
+    )
+
+    payload = _stdout_json(capsys)
+    assert exit_code == 1
+    assert not output.exists()
+    assert payload == {
+        "command": "capture-state",
+        "status": "failed",
+        "errors": [{"path": "fixture", "message": "capture-state requires --fixture for deterministic capture"}],
+    }
+
+
+def test_capture_state_invalid_fixture_emits_structured_error(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    fixture = tmp_path / "missing.json"
+    output = tmp_path / "capture-state.json"
+
+    exit_code = main(
+        [
+            "capture-state",
+            "--automation-root",
+            str(root),
+            "--fixture",
+            str(fixture),
+            "--reason",
+            "dynamic menu changed",
+            "--output",
+            str(output),
+        ]
+    )
+
+    payload = _stdout_json(capsys)
+    assert exit_code == 1
+    assert not output.exists()
+    assert payload["command"] == "capture-state"
+    assert payload["status"] == "failed"
+    assert payload["errors"] == [{"path": str(fixture), "message": "fixture file is missing"}]
+
+
+@pytest.mark.parametrize(
+    ("raw_fixture", "expected_message"),
+    [
+        ("{invalid", "invalid fixture"),
+        ("[]", "fixture root must be a JSON object"),
+    ],
+)
+def test_capture_state_invalid_fixture_content_emits_structured_error(
+    raw_fixture: str,
+    expected_message: str,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    fixture = tmp_path / "state.json"
+    fixture.write_text(raw_fixture, encoding="utf-8")
+    output = tmp_path / "capture-state.json"
+
+    exit_code = main(
+        [
+            "capture-state",
+            "--automation-root",
+            str(root),
+            "--fixture",
+            str(fixture),
+            "--reason",
+            "dynamic menu changed",
+            "--output",
+            str(output),
+        ]
+    )
+
+    payload = _stdout_json(capsys)
+    assert exit_code == 1
+    assert not output.exists()
+    assert payload["command"] == "capture-state"
+    assert payload["status"] == "failed"
+    assert payload["errors"][0]["path"] == str(fixture)
+    assert expected_message in payload["errors"][0]["message"]
+
+
+def test_capture_state_output_write_failure_emits_structured_error(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(tmp_path, {"candidates": []})
+    occupied = tmp_path / "occupied"
+    occupied.write_text("not a directory", encoding="utf-8")
+    output = occupied / "capture-state.json"
+
+    exit_code = main(
+        [
+            "capture-state",
+            "--automation-root",
+            str(root),
+            "--fixture",
+            str(fixture),
+            "--reason",
+            "dynamic menu changed",
+            "--output",
+            str(output),
+        ]
+    )
+
+    payload = _stdout_json(capsys)
+    assert exit_code == 1
+    assert payload["command"] == "capture-state"
+    assert payload["status"] == "failed"
+    assert payload["errors"][0]["path"] == str(output)
+    assert "failed to write file" in payload["errors"][0]["message"]
+
+
+def test_apply_feedback_writes_reviewable_map_patch(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    feedback = _feedback_file(
+        tmp_path,
+        {
+            "apiVersion": "client-automation-feedback.v1",
+            "scenarioId": "login",
+            "runId": "run-001",
+            "windowBindingId": "binding-001",
+            "sourceHashes": _source_hashes(root),
+            "events": [
+                {
+                    "eventId": "event-001",
+                    "kind": "Mapping",
+                    "scenarioStepId": "open-menu",
+                    "action": "right_click",
+                    "target": "device-node",
+                    "status": "dynamic-state-missing",
+                    "reason": "context menu item missing",
+                    "requestedMapperAction": "capture-context-menu",
+                }
+            ],
+        },
+    )
+    output = tmp_path / "reports" / "map-patch.json"
+
+    exit_code = main(
+        [
+            "apply-feedback",
+            "--automation-root",
+            str(root),
+            "--feedback",
+            str(feedback),
+            "--output",
+            str(output),
+        ]
+    )
+
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert exit_code == 0
+    assert capsys.readouterr().out == ""
+    assert payload == {
+        "apiVersion": "client-automation-map-patch.v1",
+        "feedbackRunId": "run-001",
+        "scenarioId": "login",
+        "changes": [
+            {
+                "changeId": "change-001",
+                "type": "capture-required",
+                "reviewState": "generated",
+                "sourceEventId": "event-001",
+                "target": "device-node",
+                "action": "right_click",
+                "reason": "context menu item missing",
+                "requestedMapperAction": "capture-context-menu",
+            }
+        ],
+    }
+
+
+def test_apply_feedback_missing_feedback_emits_structured_error(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    output = tmp_path / "map-patch.json"
+    missing = tmp_path / "missing-feedback.json"
+
+    exit_code = main(
+        [
+            "apply-feedback",
+            "--automation-root",
+            str(root),
+            "--feedback",
+            str(missing),
+            "--output",
+            str(output),
+        ]
+    )
+
+    payload = _stdout_json(capsys)
+    assert exit_code == 1
+    assert not output.exists()
+    assert payload == {
+        "command": "apply-feedback",
+        "status": "failed",
+        "errors": [{"path": str(missing), "message": "feedback file is missing"}],
+    }
+
+
+def test_apply_feedback_rejects_stale_source_hashes(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    hashes = _source_hashes(root)
+    hashes["locators.yaml"] = "sha256:stale"
+    feedback = _feedback_file(
+        tmp_path,
+        {
+            "apiVersion": "client-automation-feedback.v1",
+            "scenarioId": "login",
+            "runId": "run-001",
+            "windowBindingId": "binding-001",
+            "sourceHashes": hashes,
+            "events": [],
+        },
+    )
+    output = tmp_path / "map-patch.json"
+
+    exit_code = main(
+        [
+            "apply-feedback",
+            "--automation-root",
+            str(root),
+            "--feedback",
+            str(feedback),
+            "--output",
+            str(output),
+        ]
+    )
+
+    payload = _stdout_json(capsys)
+    assert exit_code == 1
+    assert not output.exists()
+    assert payload["command"] == "apply-feedback"
+    assert payload["status"] == "failed"
+    assert payload["errors"][0]["path"] == "sourceHashes"
+    assert "stale feedback" in payload["errors"][0]["message"]
+
+
+def test_apply_feedback_rejects_incomplete_source_hashes(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    hashes = _source_hashes(root)
+    feedback = _feedback_file(
+        tmp_path,
+        {
+            "apiVersion": "client-automation-feedback.v1",
+            "scenarioId": "login",
+            "runId": "run-001",
+            "windowBindingId": "binding-001",
+            "sourceHashes": {"locators.yaml": hashes["locators.yaml"]},
+            "events": [],
+        },
+    )
+    output = tmp_path / "map-patch.json"
+
+    exit_code = main(
+        [
+            "apply-feedback",
+            "--automation-root",
+            str(root),
+            "--feedback",
+            str(feedback),
+            "--output",
+            str(output),
+        ]
+    )
+
+    payload = _stdout_json(capsys)
+    assert exit_code == 1
+    assert not output.exists()
+    assert payload["errors"][0]["path"] == "sourceHashes"
+    assert "incomplete feedback sourceHashes" in payload["errors"][0]["message"]
+
+
+def test_apply_feedback_unsupported_api_version_emits_structured_error(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    feedback = _feedback_file(
+        tmp_path,
+        {
+            "apiVersion": "client-automation-feedback.v0",
+            "scenarioId": "login",
+            "runId": "run-001",
+            "events": [],
+        },
+    )
+    output = tmp_path / "map-patch.json"
+
+    exit_code = main(
+        [
+            "apply-feedback",
+            "--automation-root",
+            str(root),
+            "--feedback",
+            str(feedback),
+            "--output",
+            str(output),
+        ]
+    )
+
+    payload = _stdout_json(capsys)
+    assert exit_code == 1
+    assert not output.exists()
+    assert payload["command"] == "apply-feedback"
+    assert payload["status"] == "failed"
+    assert payload["errors"] == [
+        {"path": str(feedback), "message": "unsupported feedback apiVersion"}
+    ]
+
+
+def test_apply_feedback_rejects_structurally_invalid_feedback(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    feedback = _feedback_file(
+        tmp_path,
+        {
+            "apiVersion": "client-automation-feedback.v1",
+            "scenarioId": "login",
+            "runId": "run-002",
+            "events": {},
+        },
+    )
+    output = tmp_path / "map-patch.json"
+
+    exit_code = main(
+        [
+            "apply-feedback",
+            "--automation-root",
+            str(root),
+            "--feedback",
+            str(feedback),
+            "--output",
+            str(output),
+        ]
+    )
+
+    payload = _stdout_json(capsys)
+    assert exit_code == 1
+    assert not output.exists()
+    assert payload["errors"] == [{"path": str(feedback), "message": "feedback events must be a list"}]
+
+
+@pytest.mark.parametrize(
+    ("raw_feedback", "expected_message"),
+    [
+        ("{invalid", "invalid feedback"),
+        ("[]", "feedback root must be a JSON object"),
+        (
+            json.dumps(
+                {
+                    "apiVersion": "client-automation-feedback.v1",
+                    "scenarioId": "login",
+                    "events": [],
+                }
+            ),
+            "feedback requires runId",
+        ),
+        (
+            json.dumps(
+                {
+                    "apiVersion": "client-automation-feedback.v1",
+                    "runId": "run-002",
+                    "events": [],
+                }
+            ),
+            "feedback requires scenarioId",
+        ),
+    ],
+)
+def test_apply_feedback_rejects_invalid_feedback_shapes(
+    raw_feedback: str,
+    expected_message: str,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    feedback = tmp_path / "map-feedback.json"
+    feedback.write_text(raw_feedback, encoding="utf-8")
+    output = tmp_path / "map-patch.json"
+
+    exit_code = main(
+        [
+            "apply-feedback",
+            "--automation-root",
+            str(root),
+            "--feedback",
+            str(feedback),
+            "--output",
+            str(output),
+        ]
+    )
+
+    payload = _stdout_json(capsys)
+    assert exit_code == 1
+    assert not output.exists()
+    assert payload["command"] == "apply-feedback"
+    assert payload["status"] == "failed"
+    assert payload["errors"][0]["path"] == str(feedback)
+    assert expected_message in payload["errors"][0]["message"]
+
+
+def test_apply_feedback_consumes_testing_feedback_event_contract(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    feedback = _feedback_file(
+        tmp_path,
+        {
+            "apiVersion": "client-automation-feedback.v1",
+            "scenarioId": "login",
+            "runId": "run-002",
+            "windowBindingId": "binding-001",
+            "sourceHashes": _source_hashes(root),
+            "events": [
+                {
+                    "eventId": "event-001",
+                    "scenarioId": "login",
+                    "scenarioStepId": "open-menu",
+                    "action": "right_click",
+                    "target": "device-node",
+                    "status": "locator-missing",
+                    "severity": "blocking",
+                    "reason": "target locator was not found",
+                    "requestedMapperAction": "repair-locator",
+                    "candidateHints": [],
+                    "evidence": [],
+                }
+            ],
+        },
+    )
+    output = tmp_path / "map-patch.json"
+
+    exit_code = main(
+        [
+            "apply-feedback",
+            "--automation-root",
+            str(root),
+            "--feedback",
+            str(feedback),
+            "--output",
+            str(output),
+        ]
+    )
+
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert exit_code == 0
+    assert capsys.readouterr().out == ""
+    assert payload["changes"] == [
+        {
+            "changeId": "change-001",
+            "type": "capture-required",
+            "reviewState": "generated",
+            "sourceEventId": "event-001",
+            "target": "device-node",
+            "action": "right_click",
+            "reason": "target locator was not found",
+            "requestedMapperAction": "repair-locator",
+        }
+    ]
+
+
+def test_apply_feedback_write_failure_emits_structured_error(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    feedback = _feedback_file(
+        tmp_path,
+        {
+            "apiVersion": "client-automation-feedback.v1",
+            "scenarioId": "login",
+            "runId": "run-002",
+            "sourceHashes": _source_hashes(root),
+            "events": [],
+        },
+    )
+    occupied = tmp_path / "occupied"
+    occupied.write_text("not a directory", encoding="utf-8")
+    output = occupied / "map-patch.json"
+
+    exit_code = main(
+        [
+            "apply-feedback",
+            "--automation-root",
+            str(root),
+            "--feedback",
+            str(feedback),
+            "--output",
+            str(output),
+        ]
+    )
+
+    payload = _stdout_json(capsys)
+    assert exit_code == 1
+    assert payload["command"] == "apply-feedback"
+    assert payload["status"] == "failed"
+    assert payload["errors"][0]["path"] == str(output)
+    assert "failed to write file" in payload["errors"][0]["message"]
+
+
+def test_apply_feedback_skips_evidence_and_non_object_events(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    feedback = _feedback_file(
+        tmp_path,
+        {
+            "apiVersion": "client-automation-feedback.v1",
+            "scenarioId": "login",
+            "runId": "run-002",
+            "sourceHashes": _source_hashes(root),
+            "events": [
+                {
+                    "eventId": "event-screenshot",
+                    "kind": "Evidence",
+                    "action": "screenshot",
+                    "target": "screen",
+                    "reason": "diagnostic evidence",
+                    "requestedMapperAction": "none",
+                },
+                "not-an-object",
+                {
+                    "eventId": "event-mapping",
+                    "type": "Mapping",
+                    "action": "click",
+                    "target": "submit-button",
+                    "reason": "locator missing",
+                    "requestedMapperAction": "capture-state",
+                },
+            ],
+        },
+    )
+    output = tmp_path / "map-patch.json"
+
+    exit_code = main(
+        [
+            "apply-feedback",
+            "--automation-root",
+            str(root),
+            "--feedback",
+            str(feedback),
+            "--output",
+            str(output),
+        ]
+    )
+
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert exit_code == 0
+    assert capsys.readouterr().out == ""
+    assert payload["changes"] == [
+        {
+            "changeId": "change-001",
+            "type": "capture-required",
+            "reviewState": "generated",
+            "sourceEventId": "event-mapping",
+            "target": "submit-button",
+            "action": "click",
+            "reason": "locator missing",
+            "requestedMapperAction": "capture-state",
+        }
+    ]
 
 
 def test_discover_vision_requires_window_binding(tmp_path: Path) -> None:
@@ -1424,6 +2093,20 @@ def _fixture(tmp_path: Path, payload: dict[str, object]) -> Path:
     path = tmp_path / "fixture.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
     return path
+
+
+def _feedback_file(tmp_path: Path, payload: dict[str, object]) -> Path:
+    path = tmp_path / "map-feedback.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def _source_hashes(root: Path) -> dict[str, str]:
+    paths = ("locators.yaml", "flows.yaml", "scenarios/login.yaml")
+    return {
+        path: f"sha256:{hashlib.sha256((root / path).read_text(encoding='utf-8').encode('utf-8')).hexdigest()}"
+        for path in paths
+    }
 
 
 def _candidate(target: str, automation_id: str, name: str, control_type: str) -> dict[str, object]:

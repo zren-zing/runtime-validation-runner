@@ -28,6 +28,7 @@ Run commands from this skill directory or pass the script path explicitly.
 python scripts/client_automation_testing.py validate --automation-root <root> --all
 python scripts/client_automation_testing.py compile --automation-root <root> --scenario <scenario-yaml>
 python scripts/client_automation_testing.py run --automation-root <root> --scenario <scenario-yaml> --environment local
+python scripts/client_automation_testing.py run --automation-root <root> --scenario <scenario-yaml> --environment local --live --window-binding-id <binding-id> --feedback-output <map-feedback.json>
 python scripts/client_automation_testing.py scan-secrets --automation-root <root> --all
 ```
 
@@ -51,6 +52,23 @@ Supported UIA fixture statuses are `pass`, `fail`, `coverage-gap`, and
 `interactive-gap`. Vision statuses are `pass` and `fail`. A vision pass can only
 recover an explicit `fallbackVia: vision` step when the action is visual-proof
 safe.
+
+Use `run --live` only when executing a compiled scenario against a bound local
+target window. Live mode uses UIA for interaction and writes
+`map-feedback.json` when a locator, dynamic state, assertion, or path is not
+reliable enough for automation. Mapper consumes that feedback with
+`apply-feedback`.
+
+Live mode must not guess a business path silently. If the authored flow is
+ambiguous, prefer reviewed flows and locators first, then generated candidates;
+stop with a coverage gap when the next step mutates state and the selected path
+is not reliable.
+
+Physical mouse and keyboard operations are not performed by this skill. For
+declared `right_click`, `double_click`, or `drag` steps, live results may record
+that physical input would be required with `physicalInput.used: false` and
+`physicalInput.required: true`. That metadata is a coverage signal for map
+repair and UIA exposure work, not permission to operate real external input.
 
 ## Resources
 

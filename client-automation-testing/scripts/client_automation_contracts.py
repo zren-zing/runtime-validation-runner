@@ -15,11 +15,25 @@ API_VERSION = "client-automation-contracts.v1"
 UIA_DRIVER = "uia"
 VISION_DRIVER = "vision"
 
-MUTATING_ACTIONS = frozenset({"click", "fill", "invoke", "drag", "type"})
+MUTATING_ACTIONS = frozenset({"click", "fill", "invoke", "drag", "type", "right_click", "double_click"})
 NON_MUTATING_ACTIONS = frozenset({"wait", "assert", "read", "screenshot"})
 VISUAL_PROOF_ACTIONS = frozenset({"wait", "assert", "screenshot"})
 SUPPORTED_STEP_ACTIONS = frozenset(
-    {"wait", "assert", "read", "screenshot", "click", "fill", "invoke", "drag", "type", "wait_visible", "run_flow"}
+    {
+        "wait",
+        "assert",
+        "read",
+        "screenshot",
+        "click",
+        "fill",
+        "invoke",
+        "drag",
+        "type",
+        "right_click",
+        "double_click",
+        "wait_visible",
+        "run_flow",
+    }
 )
 
 DRIVER_CAPABILITIES: Mapping[str, frozenset[str]] = {
