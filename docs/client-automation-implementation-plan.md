@@ -27,6 +27,11 @@ Completion means the following is implemented and verified:
 - `client-automation-mapper` can discover UIA candidates, discover vision
   candidates, assess UIA coverage, validate vision fallback, diagnose map
   issues, and scrub evidence.
+- Mapper can infer business-domain ownership from UIA plus target-window vision
+  signals and ask focused review questions instead of requiring manual map
+  authoring.
+- Testing can select scenarios by mapper-reviewed business domain metadata
+  instead of guessing from the current UI.
 - CI gates are deterministic and do not depend on gitignored local evidence.
 - Raw screenshots, OCR text, UIA dumps, and template crops are restricted by
   default and deleted after runs unless explicit debug retention is enabled.
@@ -173,6 +178,7 @@ Owns:
 
 - `client-automation-mapper discover-uia`.
 - `client-automation-mapper discover-vision`.
+- `client-automation-mapper infer-business`.
 - `client-automation-mapper validate`.
 - `client-automation-mapper assess-uia-coverage`.
 - `client-automation-mapper validate-vision`.
@@ -187,22 +193,26 @@ Key tasks:
 2. Implement target-window visual candidate discovery with local in-memory
    recognition.
 3. Persist only minimized vision derivatives by default.
-4. Implement lane-specific review metadata mutation.
-5. Implement UIA coverage assessment and `CoverageSnapshot`.
-6. Implement vision fallback validation.
-7. Implement doctor recommendations for UIA, vision, review, privacy, and
+4. Implement business-domain inference from UIA candidates, target-window
+   vision candidates, existing map fingerprints, and focused review questions.
+5. Implement lane-specific review metadata mutation.
+6. Implement UIA coverage assessment and `CoverageSnapshot`.
+7. Implement vision fallback validation.
+8. Implement doctor recommendations for UIA, vision, review, privacy, and
    stale snapshot failures.
-8. Implement evidence hygiene check and delete modes.
-9. Implement candidate suggestion summaries.
-10. Implement reviewable map diffs that preserve manual edits.
-11. Enforce regeneration rules: never delete reviewed locators and never replace
+9. Implement evidence hygiene check and delete modes.
+10. Implement candidate suggestion summaries.
+11. Implement reviewable map diffs that preserve manual edits.
+12. Enforce regeneration rules: never delete reviewed locators and never replace
     reviewed UIA locators with vision fallback automatically.
-12. Implement variant-aware discovery and validation.
+13. Implement variant-aware discovery and validation.
 
 Acceptance tests:
 
 - UIA discovery fixture tests from fake UIA trees.
 - Vision discovery fixture tests from target-window screenshots.
+- Business inference fixture tests for high-confidence review and
+  disambiguation-required states.
 - Review mutation tests for `uia`, `vision`, and `flow`.
 - Coverage status fixture tests for every status.
 - Vision privacy validation tests.
@@ -247,6 +257,35 @@ Acceptance tests:
   `ciVerdict` for all five required scenarios.
 - Flake job repeats smoke scenarios and fails when UIA or vision fallback flake
   rate exceeds 2 percent for blocking scenarios.
+
+### WP7 Mapper And Testing Business-Domain Loop
+
+Owns:
+
+- Automatic business-domain inference after manual or automated navigation.
+- Human review as confirmation/disambiguation only.
+- Scenario selection by business domain.
+- Feedback from testing failures back into mapper review questions.
+
+Key tasks:
+
+1. Add `businessDomain` to scenario metadata or policy.
+2. Add mapper `infer-business` output with candidates, confidence, evidence,
+   alternatives, proposed targets, and review questions.
+3. Keep `infer-business` generated until a human confirms or chooses an
+   alternative.
+4. Add testing `--business-domain` filtering for `validate`, `compile`, and
+   `run`.
+5. Fail when no scenarios match the requested business domain.
+6. Ensure testing never chooses a different business domain from current UI
+   state alone.
+
+Acceptance tests:
+
+- Mapper high-confidence inference outputs `review-required`.
+- Mapper conflicting signals output `needs-disambiguation`.
+- Testing compile filters scenarios by `metadata.businessDomain`.
+- Testing compile fails with a structured error when no scenario matches.
 
 ### WP6 Documentation And Operator UX
 
@@ -297,6 +336,7 @@ Acceptance tests:
 | testing | `scan-secrets` | yes |
 | mapper | `discover-uia` | yes |
 | mapper | `discover-vision` | yes |
+| mapper | `infer-business` | yes |
 | mapper | `validate` | yes |
 | mapper | `assess-uia-coverage` | yes |
 | mapper | `validate-vision` | yes |
