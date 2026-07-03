@@ -13,6 +13,14 @@ This reference captures the stable operating boundaries for
 
 - UIA discovery collects candidates; it does not infer business intent by
   itself.
+- `discover-uia` is a single-state capture. The target application must already
+  be running and positioned on the page/state to inspect.
+- `discover-uia --exe` selects an already-running process by executable name; it
+  must not launch, navigate, or terminate the application.
+- Use `capture-session` when the operator needs to navigate through multiple
+  pages, dialogs, menus, or transient states.
+- If the requested capture mode is ambiguous, ask whether to capture the current
+  prepared state or run a guided multi-state session.
 - Vision discovery produces reviewable candidates only; it does not create
   trusted locators automatically.
 - Generated UIA locator candidates are also reviewable candidates. Do not use

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Iterable, Mapping
@@ -19,48 +18,40 @@ def discover_live_uia_candidates(
     except ImportError as exc:  # pragma: no cover - environment dependency
         raise RuntimeError("uiautomation is required for live discover-uia") from exc
 
-    process: subprocess.Popen[str] | None = None
     selector_type = str(selector["type"])
     selector_value = str(selector["value"])
-    try:
-        if selector_type == "exe":
-            exe_path = Path(selector_value).expanduser().resolve()
-            if not exe_path.is_file():
-                raise FileNotFoundError(f"application executable not found: {exe_path}")
-            process = subprocess.Popen([str(exe_path)], cwd=str(exe_path.parent))
-            window = wait_for_uia_window(
-                auto=auto,
-                process_id=process.pid,
-                title_pattern=window_title,
-                timeout_s=timeout_s,
-            )
-        elif selector_type == "pid":
-            window = wait_for_uia_window(
-                auto=auto,
-                process_id=int(selector_value),
-                title_pattern=window_title,
-                timeout_s=timeout_s,
-            )
-        elif selector_type == "process-name":
-            window = wait_for_uia_window(
-                auto=auto,
-                process_name=selector_value,
-                title_pattern=window_title,
-                timeout_s=timeout_s,
-            )
-        else:
-            raise ValueError("live discover-uia supports --exe, --pid, or --process-name")
-        if window is None:
-            raise RuntimeError("target window was not found")
-        return walk_uia_candidates(window)
-    finally:
-        if process is not None and process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
+    if selector_type == "exe":
+        exe_path = Path(selector_value).expanduser().resolve()
+        if not exe_path.is_file():
+            raise FileNotFoundError(f"application executable not found: {exe_path}")
+        window = wait_for_uia_window(
+            auto=auto,
+            process_name=exe_path.name,
+            title_pattern=window_title,
+            timeout_s=timeout_s,
+        )
+    elif selector_type == "pid":
+        window = wait_for_uia_window(
+            auto=auto,
+            process_id=int(selector_value),
+            title_pattern=window_title,
+            timeout_s=timeout_s,
+        )
+    elif selector_type == "process-name":
+        window = wait_for_uia_window(
+            auto=auto,
+            process_name=selector_value,
+            title_pattern=window_title,
+            timeout_s=timeout_s,
+        )
+    else:
+        raise ValueError("live discover-uia supports --exe, --pid, or --process-name")
+    if window is None:
+        raise RuntimeError(
+            "target window was not found; open the application and prepare the page before single-capture "
+            "discover-uia, or use capture-session for guided multi-state capture"
+        )
+    return walk_uia_candidates(window)
 
 
 def iter_capture_session_samples(

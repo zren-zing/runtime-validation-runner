@@ -4,6 +4,9 @@ Use this checklist before promoting generated mapper output for review.
 
 ## Candidate Quality
 
+- Capture mode is explicit: single prepared state (`discover-uia`) or
+  operator-guided multi-state session (`capture-session`).
+- Single-state discovery is not presented as full application coverage.
 - UIA candidates are unique or explicitly disambiguated.
 - Vision candidates are region-scoped and variant-aware when needed.
 - Generated business-domain inference includes confidence and review questions.

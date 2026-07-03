@@ -682,6 +682,36 @@ def test_discover_uia_live_success_writes_generated_locators(
     assert locators.locators["submit-button"].uia.selectors["automationId"] == "submit"
 
 
+def test_discover_uia_exe_selector_uses_existing_window_without_starting_process(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    exe = tmp_path / "ClientApp.exe"
+    exe.write_text("", encoding="utf-8")
+    window = _FakeControl(
+        automation_id="main-window",
+        name="Client",
+        control_type="WindowControl",
+        process_name="ClientApp.exe",
+    )
+    fake_auto = _FakeAutomation([window])
+
+    monkeypatch.setitem(sys.modules, "uiautomation", fake_auto)
+
+    def fail_popen(*_args, **_kwargs):
+        raise AssertionError("discover-uia --exe must not start the target process")
+
+    monkeypatch.setattr(subprocess, "Popen", fail_popen)
+
+    candidates = mapper_module._discover_live_uia_candidates(
+        selector={"type": "exe", "value": str(exe)},
+        window_title=None,
+        timeout_s=0.1,
+    )
+
+    assert candidates[0]["target"] == "main-window-client"
+
+
 def test_uia_candidate_target_disambiguates_same_automation_id_with_name() -> None:
     primary_item = _FakeControl(
         automation_id="QGuiApplication.Main.QQuickPopupItem.ThemeMenuItem",
@@ -2732,15 +2762,41 @@ class _FakeRect:
 
 
 class _FakeControl:
-    def __init__(self, *, automation_id: str, name: str, control_type: str) -> None:
+    def __init__(
+        self,
+        *,
+        automation_id: str,
+        name: str,
+        control_type: str,
+        process_name: str = "",
+        children: list["_FakeControl"] | None = None,
+    ) -> None:
         self.AutomationId = automation_id
         self.Name = name
         self.ControlTypeName = control_type
+        self.ProcessName = process_name
         self.BoundingRectangle = _FakeRect()
         self.IsEnabled = True
         self.IsOffscreen = False
         self.ProcessId = 1
         self.NativeWindowHandle = 0
+        self._children = children or []
+
+    def GetChildren(self) -> list["_FakeControl"]:
+        return self._children
+
+
+class _FakeAutomation:
+    def __init__(self, windows: list[_FakeControl]) -> None:
+        self._root = _FakeControl(
+            automation_id="desktop-root",
+            name="Desktop",
+            control_type="WindowControl",
+            children=windows,
+        )
+
+    def GetRootControl(self) -> _FakeControl:
+        return self._root
 
 
 def _window_binding(tmp_path: Path) -> Path:

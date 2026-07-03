@@ -64,8 +64,13 @@ python scripts/client_automation_mapper.py capture-state --automation-root <root
 
 Discovery commands currently use fixture JSON for deterministic candidate
 generation. `discover-uia` can also collect live UIA candidates when no fixture
-is supplied. It requires exactly one target selector: `--exe`,
-`--process-name`, or `--window-binding`.
+is supplied. It is a single-state capture for an already-running application
+whose current page/state has been prepared by the operator. It requires exactly
+one target selector: `--exe`, `--pid`, or `--process-name`. `--exe` identifies
+an already-running process by executable name; it must not launch the
+application, navigate it, or imply that unvisited screens do not exist. If the
+user gives only an executable path and it is unclear whether they want a
+single-state capture or a guided multi-state map, ask before running commands.
 
 Use `capture-session` for manual navigation plus automatic capture. The user
 drives the client UI and only confirms when the current interface is ready to
@@ -83,6 +88,14 @@ unless `--debug-retain-raw` is explicit.
 Generated locator candidates are reviewable map material only. Do not use them
 for mutating `client-automation-testing run --live` execution until the target
 lane has been explicitly reviewed.
+
+Capture mode decision:
+
+- Use `discover-uia` when the target application is already open on the exact
+  page/state to capture and one UIA tree snapshot is enough.
+- Use `capture-session --ready-confirm --capture-unchanged --capture-visual`
+  when mapping multiple pages, dialogs, menus, popups, or user-driven states.
+- Do not infer total application coverage from a single `discover-uia` result.
 
 Use `infer-business` after UIA and target-window vision capture. It combines
 structural UIA signals with scoped visual signals to propose a generated
