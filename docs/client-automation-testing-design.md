@@ -39,6 +39,7 @@ The primary goal is:
 In scope:
 
 - Consumer-owned `locators.yaml`, `flows.yaml`, and `scenarios/*.yaml`.
+- Business-domain scenario selection based on mapper-reviewed domain metadata.
 - Shared contract/compiler layer used by both testing and mapper.
 - Schema validation and dry-run compilation before execution.
 - UIA execution for click, fill, invoke, drag, wait, read, screenshot, and
@@ -147,17 +148,15 @@ path with scoped regions, stable text/template anchors, and restricted evidence.
 3. Validate:
 
    ```powershell
-   python client-automation-testing/scripts/run.py `
+   python client-automation-testing/scripts/client_automation_testing.py validate `
      --automation-root scripts/client-automation `
-     --scenario scripts/client-automation/scenarios/smoke.yaml `
-     --environment local `
-     --validate-only
+     --scenario scripts/client-automation/scenarios/smoke.yaml
    ```
 
 4. Run:
 
    ```powershell
-   python client-automation-testing/scripts/run.py `
+   python client-automation-testing/scripts/client_automation_testing.py run `
      --automation-root scripts/client-automation `
      --scenario scripts/client-automation/scenarios/smoke.yaml `
      --environment local
@@ -253,6 +252,7 @@ metadata:
   id: RECORDS-SMOKE-001
   app: <app-id>
   owner: <owner-team>
+  businessDomain: <business-domain>
   risk: read_only
   allowedEnvironments: [local, qa]
   variantProfile: windows-default
@@ -275,6 +275,9 @@ assertions:
 Rules:
 
 - `via` is explicit for every step or inherited from scenario defaults.
+- `metadata.businessDomain` or `policy.businessDomain` links the scenario to
+  mapper-reviewed business inference. Testing uses this field when the user asks
+  to test a business area rather than a specific scenario file.
 - `fallbackVia` is allowed only when the target locator has a reviewed vision
   fallback.
 - No implicit fallback is allowed.
@@ -730,8 +733,8 @@ Required behavior:
 | Command | Required args | Optional args | Machine output | Exit codes |
 | --- | --- | --- | --- | --- |
 | `client-automation-testing validate` | `--automation-root` | `--scenario`, `--all`, `--ci`, `--coverage-snapshot` | validation JSON | `0` pass, `1` validation error, `2` stale coverage |
-| `client-automation-testing compile` | `--automation-root` | `--scenario`, `--all`, `--output` | execution IR JSON | `0` pass, `1` compile error |
-| `client-automation-testing run` | `--automation-root`, `--scenario`, `--environment` | `--runtime-config`, `--output-dir` | result JSON | `0` pass, `1` failed, `2` invalid config |
+| `client-automation-testing compile` | `--automation-root` | `--scenario`, `--all`, `--business-domain`, `--output` | execution IR JSON | `0` pass, `1` compile error |
+| `client-automation-testing run` | `--automation-root`, `--environment`, and one of `--scenario` or `--business-domain` | `--runtime-config`, `--output-dir` | result JSON | `0` pass, `1` failed, `2` invalid config |
 | `client-automation-testing scan-secrets` | `--automation-root` | `--all` | scan JSON | `0` pass, `1` finding |
 
 Evidence hygiene is owned by `client-automation-mapper scrub-evidence --check`.
@@ -741,12 +744,43 @@ implementation.
 ## Execution Command
 
 ```powershell
-python client-automation-testing/scripts/run.py `
+python client-automation-testing/scripts/client_automation_testing.py `
   --automation-root scripts/client-automation `
   --scenario scripts/client-automation/scenarios/records.yaml `
   --environment local `
   --runtime-config scripts/client-automation/local.yaml
 ```
+
+When a user asks to test a business area, the runner filters scenarios by
+reviewed domain metadata instead of guessing from visible UIA state:
+
+```powershell
+python client-automation-testing/scripts/client_automation_testing.py compile `
+  --automation-root scripts/client-automation `
+  --all `
+  --business-domain <business-domain>
+```
+
+If no scenario matches the domain, testing fails with a structured compile
+error. It must not silently pick a different business area.
+
+When `run` receives `--business-domain` without `--scenario`, it compiles all
+scenarios in the automation root, filters by reviewed business-domain metadata,
+and proceeds only when exactly one scenario matches. Multiple matches fail
+closed with a structured scenario-selection error.
+
+## Implementation Structure
+
+- `scripts/client_automation_testing.py`: stable CLI entry point and command
+  dispatch.
+- `scripts/testing/selection/scenarios.py`: scenario loading, structural
+  validation, compilation, and business-domain filtering.
+- `scripts/testing/execution/fixture.py`: deterministic fixture execution and
+  run-result envelopes.
+- `scripts/testing/execution/live.py`: live-driver binding by window/process
+  metadata.
+- `scripts/testing/hygiene/secrets.py`: automation map secret scanning.
+- `scripts/testing/common.py`: shared JSON, error, and source-file helpers.
 
 ## CI Gates
 

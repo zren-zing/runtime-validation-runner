@@ -130,7 +130,7 @@ def test_evaluate_coverage_produces_deterministic_statuses_for_compiled_steps() 
     )
 
 
-def test_evaluate_coverage_reports_physical_input_actions_as_not_automatable() -> None:
+def test_evaluate_coverage_treats_right_click_as_covered_when_uia_supports_action() -> None:
     entries = evaluate_coverage(
         scenario="login",
         variantProfile="compact",
@@ -138,8 +138,8 @@ def test_evaluate_coverage_reports_physical_input_actions_as_not_automatable() -
         discovery_results={"device-node": _fact(supports_action=True)},
     )
 
-    assert entries[0].status == "physical-input-required"
-    assert entries[0].reason == "physical input action is metadata-only"
+    assert entries[0].status == "covered"
+    assert entries[0].reason == "UIA coverage is complete"
 
 
 def test_evaluate_coverage_accepts_discovery_result_dicts() -> None:
@@ -298,6 +298,32 @@ def test_baseline_comparison_treats_same_day_waiver_expiry_as_active() -> None:
     assert result.added == ()
     assert result.unapproved == ()
     assert result.expiredWaivers == ()
+
+
+def test_baseline_comparison_approves_wait_visible_vision_fallback_by_baseline() -> None:
+    current = (_entry(stepId="ready", action="wait_visible", status="covered-by-vision-fallback"),)
+    baseline = FallbackBaseline(entries=(_baseline_entry("ready", "submit-button", "covered-by-vision-fallback"),))
+
+    result = compare_coverage_to_baseline(current, baseline=baseline, waivers=(), today="2026-07-01")
+
+    assert result.added == ()
+    assert result.removed == ()
+    assert result.unapproved == ()
+
+
+def test_baseline_comparison_approves_wait_visible_vision_fallback_by_waiver() -> None:
+    current = (_entry(stepId="ready", action="wait_visible", status="covered-by-vision-fallback"),)
+    waiver = _waiver("ready", "submit-button", "covered-by-vision-fallback", expiry="2026-07-02")
+
+    result = compare_coverage_to_baseline(
+        current,
+        baseline=FallbackBaseline(),
+        waivers=(waiver,),
+        today="2026-07-01",
+    )
+
+    assert result.added == ()
+    assert result.unapproved == ()
 
 
 def test_baseline_comparison_detects_added_unapproved_fallback() -> None:

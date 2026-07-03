@@ -1,5 +1,6 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
+import argparse
 import importlib
 import json
 import subprocess
@@ -55,6 +56,94 @@ def test_validate_fails_for_missing_required_file(tmp_path: Path, capsys) -> Non
     assert payload["command"] == "validate"
     assert payload["errors"]
     assert "flows.yaml" in payload["errors"][0]["message"]
+
+
+def test_compile_filters_scenarios_by_business_domain(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    _write(
+        root / "scenarios" / "domain-a.yaml",
+        _scenario_yaml(scenario_id="domain-a-smoke", business_domain="domain-a"),
+    )
+    _write(
+        root / "scenarios" / "domain-b.yaml",
+        _scenario_yaml(scenario_id="domain-b-smoke", business_domain="domain-b"),
+    )
+
+    exit_code = main(
+        [
+            "compile",
+            "--automation-root",
+            str(root),
+            "--all",
+            "--business-domain",
+            "domain-a",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["command"] == "compile"
+    assert payload["status"] == "passed"
+    assert payload["scenarioId"] == "domain-a-smoke"
+    assert payload["businessDomain"] == "domain-a"
+
+
+def test_compile_business_domain_reports_no_matching_scenarios(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    _write(root / "scenarios" / "domain-b.yaml", _scenario_yaml(scenario_id="domain-b-smoke", business_domain="domain-b"))
+
+    exit_code = main(
+        [
+            "compile",
+            "--automation-root",
+            str(root),
+            "--all",
+            "--business-domain",
+            "domain-a",
+        ]
+    )
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert payload["errors"] == [
+        {
+            "path": "business-domain",
+            "message": "no scenarios matched business domain 'domain-a'",
+        }
+    ]
+
+
+def test_run_selects_single_scenario_by_business_domain(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    _write(
+        root / "scenarios" / "domain-a.yaml",
+        _scenario_yaml(scenario_id="domain-a-smoke", business_domain="domain-a"),
+    )
+    _write(
+        root / "scenarios" / "domain-b.yaml",
+        _scenario_yaml(scenario_id="domain-b-smoke", business_domain="domain-b"),
+    )
+
+    exit_code = main(
+        [
+            "run",
+            "--automation-root",
+            str(root),
+            "--business-domain",
+            "domain-a",
+            "--environment",
+            "local",
+            "--fixture",
+            '{"steps": {}}',
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["command"] == "run"
+    assert payload["scenarioId"] == "domain-a-smoke"
+    assert payload["ciVerdict"] == "pass"
 
 
 def test_validate_ci_without_snapshot_exits_structured_stale_error(tmp_path: Path, capsys) -> None:
@@ -662,6 +751,27 @@ def test_run_live_pass_path_exits_zero(tmp_path: Path, capsys, monkeypatch) -> N
     assert payload["status"] == "passed"
     assert payload["ciVerdict"] == "pass"
     assert payload["feedbackEvents"] == []
+
+
+def test_live_driver_from_pid_window_binding_uses_uia_driver(monkeypatch) -> None:
+    testing_module = _reload_testing_module()
+    created: dict[str, object] = {}
+
+    class FakeUiaDriver:
+        def __init__(self, *, root_provider=None, root=None):
+            created["root"] = root
+            created["root_provider"] = root_provider
+
+    monkeypatch.setattr(testing_module, "UiaLiveDriver", FakeUiaDriver)
+    monkeypatch.setattr(testing_module, "_uia_root_for_pid", lambda pid: f"root-{pid}")
+
+    driver = testing_module._live_driver_from_args(
+        argparse.Namespace(window_binding_id="pid-28800")
+    )
+
+    assert isinstance(driver, FakeUiaDriver)
+    assert created["root"] is None
+    assert created["root_provider"]() == "root-28800"
 
 
 def test_run_live_compile_failure_returns_live_envelope_without_driver(
@@ -1446,6 +1556,7 @@ def _scenario_yaml(
     *,
     scenario_id: str = "login",
     variant_profile: str = "compact",
+    business_domain: str | None = None,
     steps: str = """
 - stepId: start
   action: wait
@@ -1455,11 +1566,12 @@ def _scenario_yaml(
   flow: submit
 """,
 ) -> str:
+    business_domain_line = f"\n  businessDomain: {business_domain}" if business_domain is not None else ""
     return f"""
 apiVersion: client-automation-contracts.v1
 kind: Scenario
 metadata:
-  id: {scenario_id}
+  id: {scenario_id}{business_domain_line}
 defaults:
   variantProfile: {variant_profile}
   via: uia

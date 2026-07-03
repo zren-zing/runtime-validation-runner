@@ -3,14 +3,16 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import sys
+import time
 from dataclasses import dataclass
-from typing import Mapping, Protocol, Sequence
+from typing import Callable, Mapping, Protocol, Sequence
 
 from scripts.client_automation_contracts import API_VERSION, CompiledStep
 from scripts.client_automation_feedback import feedback_event
 
 
-PHYSICAL_INPUT_ACTIONS = frozenset({"right_click", "double_click", "drag"})
+EXTERNAL_INPUT_FALLBACK_ACTIONS = frozenset({"click", "fill", "invoke", "drag", "type", "right_click", "double_click"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,6 +20,8 @@ class LiveRunConfig:
     window_binding_id: str | None = None
     allow_physical_input: bool = False
     require_physical_input_approval: bool = True
+    post_action_wait_timeout_s: float = 2.0
+    post_action_wait_interval_s: float = 0.1
 
 
 class LiveStepDriver(Protocol):
@@ -29,8 +33,15 @@ class UiaLiveDriver:
     _SUPPORTED_SELECTORS = frozenset({"automationId", "name", "controlType"})
     _NOOP_ACTIONS = frozenset({"wait", "wait_visible", "assert", "read", "screenshot"})
 
-    def __init__(self, root: object | None = None) -> None:
+    def __init__(
+        self,
+        root: object | None = None,
+        root_provider: Callable[[], object] | None = None,
+        window_message_sender: Callable[[object, str], object] | None = None,
+    ) -> None:
         self._root = root
+        self._root_provider = root_provider
+        self._window_message_sender = window_message_sender or _send_window_message_action
 
     def perform(self, step: CompiledStep) -> Mapping[str, object]:
         locator = step.locator
@@ -45,11 +56,45 @@ class UiaLiveDriver:
         try:
             self._perform_action(target, step)
         except Exception as exc:
+            if step.action in EXTERNAL_INPUT_FALLBACK_ACTIONS:
+                return _driver_failure(str(exc), "physical-input-required")
             return _driver_failure(str(exc), "uia-action-unsupported")
 
         return {"status": "passed"}
 
+    def wait_for_step_target(
+        self,
+        step: CompiledStep,
+        *,
+        timeout_s: float = 2.0,
+        interval_s: float = 0.1,
+    ) -> Mapping[str, object]:
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        last_result: Mapping[str, object] = _driver_failure("target not found", "locator-missing")
+        while True:
+            last_result = self._probe_target(step)
+            if str(last_result.get("status", "")) == "passed":
+                return last_result
+            if time.monotonic() >= deadline:
+                return last_result
+            time.sleep(max(0.01, interval_s))
+
+    def is_step_target_available(self, step: CompiledStep) -> Mapping[str, object]:
+        return self._probe_target(step)
+
+    def _probe_target(self, step: CompiledStep) -> Mapping[str, object]:
+        locator = step.locator
+        uia_locator = getattr(locator, "uia", None) if locator is not None else None
+        if uia_locator is None:
+            return _driver_failure("step has no UIA locator", "locator-missing")
+        target = self._find_target(self._get_root(), getattr(uia_locator, "selectors", {}))
+        if target is None:
+            return _driver_failure("target not found", "locator-missing")
+        return {"status": "passed"}
+
     def _get_root(self) -> object:
+        if self._root_provider is not None:
+            return self._root_provider()
         if self._root is None:
             self._root = _default_root()
         return self._root
@@ -67,9 +112,15 @@ class UiaLiveDriver:
 
     def _perform_action(self, target: object, step: CompiledStep) -> None:
         if step.action == "click":
-            _call_click(target, "Click")
-        elif step.action in PHYSICAL_INPUT_ACTIONS:
-            raise ValueError(f"physical input action is metadata-only: {step.action}")
+            if _try_invoke(target):
+                return
+            _send_target_window_message(self._window_message_sender, target, "click")
+        elif step.action == "right_click":
+            _send_target_window_message(self._window_message_sender, target, "right_click")
+        elif step.action == "double_click":
+            _send_target_window_message(self._window_message_sender, target, "double_click")
+        elif step.action == "drag":
+            raise ValueError("UIA/window-message drag is unavailable")
         elif step.action == "fill":
             if "value" not in step.params:
                 raise ValueError("fill action requires params.value")
@@ -99,11 +150,22 @@ def execute_live_steps(
     physical_input: dict[str, object] = {"used": False}
 
     for index, step in enumerate(steps, start=1):
-        if step.action in PHYSICAL_INPUT_ACTIONS:
+        next_step = steps[index] if index < len(steps) else None
+        skip_result = _skip_current_step_when_next_target_ready(
+            driver=driver,
+            current_step=step,
+            next_step=next_step,
+        )
+        if skip_result is not None:
+            step_results.append(_step_result(step, "skipped", skip_result))
+            continue
+
+        driver_result = driver.perform(step)
+        if (
+            step.action in EXTERNAL_INPUT_FALLBACK_ACTIONS
+            and str(driver_result.get("feedbackStatus", "")) == "physical-input-required"
+        ):
             physical_input = _physical_input_metadata(step, live_config)
-            driver_result = _physical_input_required_result(step)
-        else:
-            driver_result = driver.perform(step)
         step_status = str(driver_result.get("status", "passed"))
         step_result = _step_result(step, step_status, driver_result)
 
@@ -122,6 +184,14 @@ def execute_live_steps(
             step_results.append(step_result)
             break
 
+        wait_result = _wait_for_next_step_after_success(
+            driver=driver,
+            current_step=step,
+            next_step=next_step,
+            config=live_config,
+        )
+        if wait_result is not None:
+            step_result["driverResult"]["postActionWait"] = wait_result
         step_results.append(step_result)
 
     if failure_status is None:
@@ -162,11 +232,72 @@ def execute_live_steps(
     }
 
 
+def _wait_for_next_step_after_success(
+    *,
+    driver: LiveStepDriver,
+    current_step: CompiledStep,
+    next_step: CompiledStep | None,
+    config: LiveRunConfig,
+) -> dict[str, object] | None:
+    if next_step is None or current_step.action not in EXTERNAL_INPUT_FALLBACK_ACTIONS:
+        return None
+    wait_for_step_target = getattr(driver, "wait_for_step_target", None)
+    if not callable(wait_for_step_target):
+        return None
+    result = wait_for_step_target(
+        next_step,
+        timeout_s=config.post_action_wait_timeout_s,
+        interval_s=config.post_action_wait_interval_s,
+    )
+    return {
+        "target": next_step.target,
+        "status": str(result.get("status", "unknown")),
+    }
+
+
+def _skip_current_step_when_next_target_ready(
+    *,
+    driver: LiveStepDriver,
+    current_step: CompiledStep,
+    next_step: CompiledStep | None,
+) -> dict[str, object] | None:
+    if next_step is None or current_step.action not in EXTERNAL_INPUT_FALLBACK_ACTIONS:
+        return None
+    if not _is_idempotent_navigation_step(current_step):
+        return None
+    is_step_target_available = getattr(driver, "is_step_target_available", None)
+    if not callable(is_step_target_available):
+        return None
+    current_result = is_step_target_available(current_step)
+    if str(current_result.get("status", "")) != "passed":
+        return None
+    next_result = is_step_target_available(next_step)
+    if str(next_result.get("status", "")) != "passed":
+        return None
+    return {
+        "status": "skipped",
+        "reason": "next target already available",
+        "nextTarget": next_step.target,
+    }
+
+
+def _is_idempotent_navigation_step(step: CompiledStep) -> bool:
+    if step.action != "click" or step.target is None:
+        return False
+    target = str(step.target)
+    step_id = str(step.stepId)
+    return (
+        target.startswith("switch-panel-nav-")
+        or target.endswith("-nav")
+        or step_id.startswith("open-") and ("panel" in step_id or "tab" in step_id)
+    )
+
+
 def _physical_input_metadata(
     step: CompiledStep,
     config: LiveRunConfig,
 ) -> dict[str, object]:
-    if step.action not in PHYSICAL_INPUT_ACTIONS:
+    if step.action not in EXTERNAL_INPUT_FALLBACK_ACTIONS:
         return {"used": False}
 
     return {
@@ -243,13 +374,130 @@ def _children(control: object) -> tuple[object, ...]:
         return ()
 
 
-def _call_click(target: object, method_name: str, *, fallback: str | None = None) -> None:
-    method = getattr(target, method_name, None)
-    if method is None and fallback is not None:
-        method = getattr(target, fallback, None)
-    if method is None:
-        raise ValueError(f"UIA control does not support {method_name}")
-    method(simulateMove=False)
+def _try_invoke(target: object) -> bool:
+    get_pattern = getattr(target, "GetInvokePattern", None)
+    if get_pattern is None:
+        return False
+    try:
+        pattern = get_pattern()
+    except Exception:
+        return False
+    invoke = getattr(pattern, "Invoke", None)
+    if invoke is None:
+        return False
+    invoke()
+    return True
+
+
+def _send_target_window_message(
+    sender: Callable[[object, str], object],
+    target: object,
+    action: str,
+) -> None:
+    try:
+        result = sender(target, action)
+    except Exception as exc:
+        raise ValueError(f"UIA/window-message {action} is unavailable") from exc
+    if result is False:
+        raise ValueError(f"UIA/window-message {action} is unavailable")
+
+
+def _send_window_message_action(
+    target: object,
+    action: str,
+    post_message: Callable[[int, int, int, int], object] | None = None,
+) -> bool:
+    if sys.platform != "win32":
+        raise RuntimeError("target-window messages require Windows")
+
+    import ctypes
+
+    if post_message is None:
+        user32 = getattr(getattr(ctypes, "windll", None), "user32", None)
+        if user32 is None:
+            raise RuntimeError("user32 is required for target-window messages")
+        user32.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_void_p]
+        user32.PostMessageW.restype = ctypes.c_int
+
+        def post_message(hwnd: int, message: int, wparam: int, lparam: int) -> object:
+            return user32.PostMessageW(hwnd, message, wparam, lparam)
+
+    window, hwnd = _control_or_ancestor_window(target)
+    window_left, window_top, _, _ = _control_bounds(window)
+    left, top, right, bottom = _control_bounds(target)
+    x = max(0, int(((left + right) / 2) - window_left))
+    y = max(0, int(((top + bottom) / 2) - window_top))
+    lparam = (y << 16) | (x & 0xFFFF)
+
+    WM_LBUTTONDOWN = 0x0201
+    WM_LBUTTONUP = 0x0202
+    WM_LBUTTONDBLCLK = 0x0203
+    WM_RBUTTONDOWN = 0x0204
+    WM_RBUTTONUP = 0x0205
+    MK_LBUTTON = 0x0001
+    MK_RBUTTON = 0x0002
+
+    if action == "click":
+        messages = ((WM_LBUTTONDOWN, MK_LBUTTON), (WM_LBUTTONUP, 0))
+    elif action == "right_click":
+        messages = ((WM_RBUTTONDOWN, MK_RBUTTON), (WM_RBUTTONUP, 0))
+    elif action == "double_click":
+        messages = ((WM_LBUTTONDOWN, MK_LBUTTON), (WM_LBUTTONUP, 0), (WM_LBUTTONDBLCLK, MK_LBUTTON), (WM_LBUTTONUP, 0))
+    else:
+        raise RuntimeError(f"unsupported target-window message action: {action}")
+
+    for message, wparam in messages:
+        if not post_message(hwnd, message, wparam, lparam):
+            raise RuntimeError(f"PostMessageW failed for hwnd={hwnd}, action={action}")
+    return True
+
+
+def _control_or_ancestor_window(control: object) -> tuple[object, int]:
+    current: object | None = control
+    visited = 0
+    while current is not None and visited < 64:
+        handle = _optional_native_window_handle(current)
+        if handle is not None:
+            return current, handle
+        get_parent = getattr(current, "GetParentControl", None)
+        if not callable(get_parent):
+            break
+        current = get_parent()
+        visited += 1
+    raise RuntimeError("target control and ancestors do not expose NativeWindowHandle")
+
+
+def _native_window_handle(control: object) -> int:
+    handle = _optional_native_window_handle(control)
+    if handle is None:
+        raise RuntimeError("target control does not expose NativeWindowHandle")
+    return handle
+
+
+def _optional_native_window_handle(control: object) -> int | None:
+    value = getattr(control, "NativeWindowHandle", None)
+    try:
+        handle = int(value)
+    except (TypeError, ValueError):
+        handle = 0
+    if handle <= 0:
+        return None
+    return handle
+
+
+def _control_bounds(control: object) -> tuple[int, int, int, int]:
+    rectangle = getattr(control, "BoundingRectangle", None)
+    if rectangle is None:
+        raise RuntimeError("target control does not expose BoundingRectangle")
+    if isinstance(rectangle, (tuple, list)) and len(rectangle) >= 4:
+        return tuple(int(value) for value in rectangle[:4])  # type: ignore[return-value]
+    values = []
+    for attribute_name in ("left", "top", "right", "bottom"):
+        if hasattr(rectangle, attribute_name):
+            values.append(int(getattr(rectangle, attribute_name)))
+    if len(values) == 4:
+        return tuple(values)  # type: ignore[return-value]
+    raise RuntimeError("target control exposes unsupported BoundingRectangle")
 
 
 def _run_id(scenario_id: str, environment: str, source_hashes: Mapping[str, str]) -> str:
@@ -274,7 +522,7 @@ def _step_result(
         "target": step.target,
         "via": step.via,
         "fallbackVia": step.fallbackVia,
-        "status": "passed" if status == "passed" else "failed-coverage",
+        "status": status if status in {"passed", "skipped"} else "failed-coverage",
         "driverResult": dict(driver_result),
     }
 

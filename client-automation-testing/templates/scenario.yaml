@@ -1,0 +1,21 @@
+apiVersion: client-automation-contracts.v1
+kind: Scenario
+metadata:
+  id: smoke
+  app: app-id
+  owner: owner-team
+  businessDomain: primary
+  risk: read_only
+  allowedEnvironments:
+    - local
+defaults:
+  via: uia
+  variantProfile: windows-default
+steps:
+  - stepId: wait-main
+    action: wait_visible
+    target: main-content
+assertions:
+  - type: visible
+    target: main-content
+    via: uia

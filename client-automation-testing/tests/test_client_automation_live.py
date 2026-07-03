@@ -166,6 +166,45 @@ class FakeLiveDriver:
         return {"status": "passed"}
 
 
+class WaitingLiveDriver(FakeLiveDriver):
+    def __init__(self) -> None:
+        super().__init__(missing_targets={"delayed-button"})
+        self.waited_for: list[str | None] = []
+
+    def wait_for_step_target(
+        self,
+        step: object,
+        *,
+        timeout_s: float = 2.0,
+        interval_s: float = 0.1,
+    ) -> Mapping[str, object]:
+        target = getattr(step, "target")
+        self.waited_for.append(target)
+        self.missing_targets.discard(str(target))
+        return {"status": "passed"}
+
+
+class AlreadyReadyLiveDriver(FakeLiveDriver):
+    def __init__(self) -> None:
+        super().__init__()
+        self.probed: list[str | None] = []
+
+    def is_step_target_available(self, step: object) -> Mapping[str, object]:
+        self.probed.append(getattr(step, "target"))
+        return {"status": "passed"}
+
+
+class NextReadyOnlyLiveDriver(FakeLiveDriver):
+    def __init__(self) -> None:
+        super().__init__()
+        self.probed: list[str | None] = []
+
+    def is_step_target_available(self, step: object) -> Mapping[str, object]:
+        target = getattr(step, "target")
+        self.probed.append(target)
+        return {"status": "passed"} if target == "ready-button" else {"status": "failed"}
+
+
 class ExplicitFailureStatusDriver:
     def perform(self, step: object) -> Mapping[str, object]:
         return {
@@ -185,6 +224,14 @@ class FakeValuePattern:
         self.values.append(value)
 
 
+class FakeInvokePattern:
+    def __init__(self) -> None:
+        self.invocations = 0
+
+    def Invoke(self) -> None:
+        self.invocations += 1
+
+
 class FakeControl:
     def __init__(
         self,
@@ -194,6 +241,9 @@ class FakeControl:
         control_type: str | None = None,
         children: tuple["FakeControl", ...] = (),
         value_pattern: FakeValuePattern | None = None,
+        invoke_pattern: FakeInvokePattern | None = None,
+        native_window_handle: int = 1001,
+        bounding_rectangle: object | None = None,
     ) -> None:
         self.AutomationId = automation_id
         self.Name = name
@@ -203,6 +253,9 @@ class FakeControl:
         self.right_clicks: list[bool] = []
         self.double_clicks: list[bool] = []
         self.value_pattern = value_pattern
+        self.invoke_pattern = invoke_pattern
+        self.NativeWindowHandle = native_window_handle
+        self.BoundingRectangle = bounding_rectangle or (10, 20, 110, 60)
 
     def GetChildren(self) -> tuple["FakeControl", ...]:
         return self.children
@@ -220,6 +273,11 @@ class FakeControl:
         if self.value_pattern is None:
             raise RuntimeError("value pattern unavailable")
         return self.value_pattern
+
+    def GetInvokePattern(self) -> FakeInvokePattern:
+        if self.invoke_pattern is None:
+            raise RuntimeError("invoke pattern unavailable")
+        return self.invoke_pattern
 
 
 class FakeClickOnlyControl(FakeControl):
@@ -300,7 +358,97 @@ def test_execute_live_steps_passes_with_fake_driver() -> None:
     assert driver.actions == [("click", "submit-button")]
 
 
-def test_execute_live_steps_records_right_click_physical_input_metadata() -> None:
+def test_execute_live_steps_waits_for_next_target_after_mutating_step() -> None:
+    driver = WaitingLiveDriver()
+
+    payload = execute_live_steps(
+        scenario_id="open-delayed-panel",
+        environment="live",
+        steps=(
+            _compiled_step(step_id="open-panel", action="click", target="panel-tab"),
+            _compiled_step(step_id="press-delayed", action="click", target="delayed-button"),
+        ),
+        driver=driver,
+        config=LiveRunConfig(window_binding_id="binding-001"),
+    )
+
+    assert payload["status"] == "passed"
+    assert payload["steps"][0]["driverResult"]["postActionWait"] == {
+        "target": "delayed-button",
+        "status": "passed",
+    }
+    assert driver.waited_for == ["delayed-button"]
+    assert driver.actions == [("click", "panel-tab"), ("click", "delayed-button")]
+
+
+def test_execute_live_steps_skips_current_action_when_next_target_is_already_available() -> None:
+    driver = AlreadyReadyLiveDriver()
+
+    payload = execute_live_steps(
+        scenario_id="open-ready-panel",
+        environment="live",
+        steps=(
+            _compiled_step(step_id="open-panel", action="click", target="switch-panel-nav-ready"),
+            _compiled_step(step_id="press-ready", action="click", target="ready-button"),
+        ),
+        driver=driver,
+        config=LiveRunConfig(window_binding_id="binding-001"),
+    )
+
+    assert payload["status"] == "passed"
+    assert payload["steps"][0]["status"] == "skipped"
+    assert payload["steps"][0]["driverResult"] == {
+        "status": "skipped",
+        "reason": "next target already available",
+        "nextTarget": "ready-button",
+    }
+    assert driver.probed == ["switch-panel-nav-ready", "ready-button"]
+    assert driver.actions == [("click", "ready-button")]
+
+
+def test_execute_live_steps_does_not_skip_business_action_when_next_target_is_available() -> None:
+    driver = AlreadyReadyLiveDriver()
+
+    payload = execute_live_steps(
+        scenario_id="submit-dialog",
+        environment="live",
+        steps=(
+            _compiled_step(step_id="submit-dialog", action="click", target="favorite-tree-group-dialog-confirm"),
+            _compiled_step(step_id="assert-list", action="assert", target="favorite-tree-list"),
+        ),
+        driver=driver,
+        config=LiveRunConfig(window_binding_id="binding-001"),
+    )
+
+    assert payload["status"] == "passed"
+    assert payload["steps"][0]["status"] == "passed"
+    assert driver.actions == [
+        ("click", "favorite-tree-group-dialog-confirm"),
+        ("assert", "favorite-tree-list"),
+    ]
+
+
+def test_execute_live_steps_does_not_skip_navigation_when_current_target_is_missing() -> None:
+    driver = NextReadyOnlyLiveDriver()
+
+    payload = execute_live_steps(
+        scenario_id="open-stale-panel",
+        environment="live",
+        steps=(
+            _compiled_step(step_id="open-panel", action="click", target="switch-panel-nav-ready"),
+            _compiled_step(step_id="press-ready", action="click", target="ready-button"),
+        ),
+        driver=driver,
+        config=LiveRunConfig(window_binding_id="binding-001"),
+    )
+
+    assert payload["status"] == "passed"
+    assert payload["steps"][0]["status"] == "passed"
+    assert driver.probed == ["switch-panel-nav-ready"]
+    assert driver.actions == [("click", "switch-panel-nav-ready"), ("click", "ready-button")]
+
+
+def test_execute_live_steps_routes_right_click_to_driver_before_physical_fallback() -> None:
     driver = FakeLiveDriver()
 
     payload = execute_live_steps(
@@ -321,20 +469,10 @@ def test_execute_live_steps_records_right_click_physical_input_metadata() -> Non
         ),
     )
 
-    assert payload["physicalInput"] == {
-        "used": False,
-        "required": True,
-        "reason": "uia-action-unsupported",
-        "action": "right_click",
-        "target": "device-node",
-        "windowBindingId": "binding-001",
-        "idleState": "idle",
-        "userApprovalRequired": False,
-        "userApprovalObtained": False,
-    }
-    assert payload["status"] == "failed-coverage"
-    assert payload["feedbackEvents"][0]["status"] == "physical-input-required"
-    assert driver.actions == []
+    assert payload["physicalInput"] == {"used": False}
+    assert payload["status"] == "passed"
+    assert payload["feedbackEvents"] == []
+    assert driver.actions == [("right_click", "device-node")]
 
 
 def test_execute_live_steps_keeps_click_physical_input_unused() -> None:
@@ -356,8 +494,17 @@ def test_execute_live_steps_keeps_click_physical_input_unused() -> None:
     assert driver.actions == [("click", "device-node")]
 
 
-def test_execute_live_steps_records_physical_input_approval_required() -> None:
-    driver = FakeLiveDriver()
+def test_execute_live_steps_records_physical_input_only_after_driver_requires_it() -> None:
+    class PhysicalFallbackDriver:
+        def perform(self, step: object) -> Mapping[str, object]:
+            return {
+                "status": "failed",
+                "reason": "window-message drag was unavailable",
+                "feedbackStatus": "physical-input-required",
+                "requestedMapperAction": "capture-state",
+            }
+
+    driver = PhysicalFallbackDriver()
 
     payload = execute_live_steps(
         scenario_id="open-device-menu",
@@ -378,29 +525,32 @@ def test_execute_live_steps_records_physical_input_approval_required() -> None:
     assert payload["physicalInput"]["userApprovalObtained"] is False
     assert payload["status"] == "failed-coverage"
     assert payload["feedbackEvents"][0]["status"] == "physical-input-required"
-    assert driver.actions == []
 
 
 def test_uia_live_driver_matches_automation_id_and_clicks() -> None:
-    target = FakeControl(automation_id="submit")
+    invoke_pattern = FakeInvokePattern()
+    target = FakeControl(automation_id="submit", invoke_pattern=invoke_pattern)
     root = FakeControl(children=(target,))
     driver = live_module.UiaLiveDriver(root=root)
 
     result = driver.perform(_uia_step(selectors={"automationId": "submit"}))
 
     assert result == {"status": "passed"}
-    assert target.clicks == [False]
+    assert invoke_pattern.invocations == 1
+    assert target.clicks == []
 
 
 def test_uia_live_driver_recurses_into_child_controls() -> None:
-    target = FakeControl(automation_id="nested-submit", name="Submit")
+    invoke_pattern = FakeInvokePattern()
+    target = FakeControl(automation_id="nested-submit", name="Submit", invoke_pattern=invoke_pattern)
     root = FakeControl(children=(FakeControl(children=(target,)),))
     driver = live_module.UiaLiveDriver(root=root)
 
     result = driver.perform(_uia_step(selectors={"automationId": "nested-submit", "name": "Submit"}))
 
     assert result == {"status": "passed"}
-    assert target.clicks == [False]
+    assert invoke_pattern.invocations == 1
+    assert target.clicks == []
 
 
 def test_uia_live_driver_missing_locator_returns_locator_missing() -> None:
@@ -467,28 +617,136 @@ def test_uia_live_driver_fill_uses_value_pattern() -> None:
     assert value_pattern.values == ["123"]
 
 
-def test_uia_live_driver_right_click_is_not_executed() -> None:
+def test_uia_live_driver_click_uses_window_message_layer_without_physical_mouse() -> None:
+    sent_messages: list[tuple[str, int, tuple[int, int, int, int]]] = []
     target = FakeControl(automation_id="submit")
-    driver = live_module.UiaLiveDriver(root=target)
+    driver = live_module.UiaLiveDriver(
+        root=target,
+        window_message_sender=lambda control, action: sent_messages.append(
+            (action, control.NativeWindowHandle, control.BoundingRectangle)
+        ),
+    )
+
+    result = driver.perform(_uia_step(action="click", selectors={"automationId": "submit"}))
+
+    assert result == {"status": "passed"}
+    assert sent_messages == [("click", 1001, (10, 20, 110, 60))]
+    assert target.clicks == []
+
+
+def test_window_message_sender_uses_ancestor_window_handle_for_handleless_qml_control() -> None:
+    class Rect:
+        def __init__(self, left: int, top: int, right: int, bottom: int) -> None:
+            self.left = left
+            self.top = top
+            self.right = right
+            self.bottom = bottom
+
+    parent = FakeControl(
+        automation_id="window",
+        native_window_handle=2002,
+        bounding_rectangle=Rect(100, 100, 500, 400),
+    )
+    target = FakeControl(
+        automation_id="qml-button",
+        native_window_handle=0,
+        bounding_rectangle=Rect(130, 160, 190, 200),
+    )
+    target.GetParentControl = lambda: parent  # type: ignore[attr-defined]
+    posted: list[tuple[int, int, int, int]] = []
+
+    assert live_module._send_window_message_action(
+        target,
+        "click",
+        post_message=lambda hwnd, message, wparam, lparam: posted.append((hwnd, message, wparam, lparam)) or True,
+    )
+
+    assert [item[0] for item in posted] == [2002, 2002]
+    assert [item[3] for item in posted] == [((80 << 16) | 60), ((80 << 16) | 60)]
+    assert target.clicks == []
+
+
+def test_uia_live_driver_right_click_uses_window_message_layer_without_physical_mouse() -> None:
+    sent_messages: list[tuple[str, int, tuple[int, int, int, int]]] = []
+    target = FakeControl(automation_id="submit")
+    driver = live_module.UiaLiveDriver(
+        root=target,
+        window_message_sender=lambda control, action: sent_messages.append(
+            (action, control.NativeWindowHandle, control.BoundingRectangle)
+        ),
+    )
 
     result = driver.perform(_uia_step(action="right_click", selectors={"automationId": "submit"}))
 
-    assert result["status"] == "failed"
-    assert result["feedbackStatus"] == "uia-action-unsupported"
+    assert result == {"status": "passed"}
+    assert sent_messages == [("right_click", 1001, (10, 20, 110, 60))]
     assert target.clicks == []
     assert target.right_clicks == []
 
 
-def test_uia_live_driver_double_click_is_not_executed() -> None:
+def test_uia_live_driver_double_click_uses_window_message_layer_without_physical_mouse() -> None:
+    sent_messages: list[tuple[str, int, tuple[int, int, int, int]]] = []
     target = FakeControl(automation_id="submit")
-    driver = live_module.UiaLiveDriver(root=target)
+    driver = live_module.UiaLiveDriver(
+        root=target,
+        window_message_sender=lambda control, action: sent_messages.append(
+            (action, control.NativeWindowHandle, control.BoundingRectangle)
+        ),
+    )
 
     result = driver.perform(_uia_step(action="double_click", selectors={"automationId": "submit"}))
 
-    assert result["status"] == "failed"
-    assert result["feedbackStatus"] == "uia-action-unsupported"
+    assert result == {"status": "passed"}
+    assert sent_messages == [("double_click", 1001, (10, 20, 110, 60))]
     assert target.clicks == []
     assert target.double_clicks == []
+
+
+def test_uia_live_driver_never_calls_uia_mouse_helpers_for_click_actions() -> None:
+    class MouseHelperControl(FakeControl):
+        def Click(self, *, simulateMove: bool) -> None:
+            raise AssertionError("physical mouse helper must not be called")
+
+        def RightClick(self, *, simulateMove: bool) -> None:
+            raise AssertionError("physical mouse helper must not be called")
+
+        def DoubleClick(self, *, simulateMove: bool) -> None:
+            raise AssertionError("physical mouse helper must not be called")
+
+    target = MouseHelperControl(automation_id="submit", native_window_handle=0)
+    driver = live_module.UiaLiveDriver(root=target, window_message_sender=lambda control, action: False)
+
+    result = driver.perform(_uia_step(action="right_click", selectors={"automationId": "submit"}))
+
+    assert result == {
+        "status": "failed",
+        "reason": "UIA/window-message right_click is unavailable",
+        "feedbackStatus": "physical-input-required",
+        "requestedMapperAction": "capture-state",
+    }
+
+
+def test_uia_live_driver_refreshes_root_for_dynamic_state_between_steps() -> None:
+    menu_item = FakeControl(automation_id="menu.favorite")
+    sent_messages: list[str] = []
+    roots = iter(
+        [
+            FakeControl(automation_id="device-node"),
+            FakeControl(children=(menu_item,)),
+        ]
+    )
+    driver = live_module.UiaLiveDriver(
+        root_provider=lambda: next(roots),
+        window_message_sender=lambda control, action: sent_messages.append(action),
+    )
+
+    first = driver.perform(_uia_step(action="right_click", selectors={"automationId": "device-node"}))
+    second = driver.perform(_uia_step(action="click", selectors={"automationId": "menu.favorite"}))
+
+    assert first == {"status": "passed"}
+    assert second == {"status": "passed"}
+    assert sent_messages == ["right_click", "click"]
+    assert menu_item.clicks == []
 
 
 def test_execute_live_steps_emits_feedback_for_missing_target() -> None:

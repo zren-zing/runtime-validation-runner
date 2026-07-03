@@ -33,7 +33,8 @@ ALLOWED_COVERAGE_STATUSES = frozenset(
 )
 
 LEGACY_BASELINE_ACTION = "assert"
-PHYSICAL_INPUT_ACTIONS = frozenset({"right_click", "double_click", "drag"})
+LEGACY_BASELINE_COMPATIBLE_ACTIONS = frozenset({"assert", "wait_visible"})
+EXTERNAL_INPUT_FALLBACK_ACTIONS = frozenset({"click", "fill", "invoke", "drag", "type", "right_click", "double_click"})
 
 FallbackIdentity = tuple[str, str, str, str, str, str, str | None]
 CoverageIdentity = tuple[str, str, str, str | None, str, str, str | None, str | None]
@@ -153,8 +154,6 @@ def _evaluate_step(
         return _entry(scenario, variant_profile, step, "uia-not-exposed", "target is not exposed through UIA")
     if fact.candidate_count > 1:
         return _entry(scenario, variant_profile, step, "uia-ambiguous", "target matched multiple UIA candidates")
-    if step.action in PHYSICAL_INPUT_ACTIONS:
-        return _entry(scenario, variant_profile, step, "physical-input-required", "physical input action is metadata-only")
     if step.action in MUTATING_ACTIONS and not fact.supports_action:
         return _entry(scenario, variant_profile, step, "action-unsupported", "UIA action is unsupported")
     if _observability_required(step.action) and not fact.assertion_observable:
@@ -271,7 +270,7 @@ def _fallback_identity_for_entry(entry: CoverageEntry) -> FallbackIdentity:
         entry.stepId,
         entry.variantProfile,
         entry.target or "",
-        entry.action,
+        _legacy_baseline_action(entry),
         entry.status,
         entry.fallbackDriver,
     )
@@ -327,7 +326,7 @@ def _unapproved_entries(
 
 
 def _waiver_approves(entry: CoverageEntry, active_waiver_keys: tuple[WaiverIdentity, ...]) -> bool:
-    if entry.fallbackDriver != VISION_DRIVER or entry.action != LEGACY_BASELINE_ACTION:
+    if entry.fallbackDriver != VISION_DRIVER or _legacy_baseline_action(entry) != LEGACY_BASELINE_ACTION:
         return False
     return (
         entry.scenario,
@@ -337,6 +336,16 @@ def _waiver_approves(entry: CoverageEntry, active_waiver_keys: tuple[WaiverIdent
         entry.target or "",
         entry.status,
     ) in active_waiver_keys
+
+
+def _legacy_baseline_action(entry: CoverageEntry) -> str:
+    if (
+        entry.fallbackDriver == VISION_DRIVER
+        and entry.status == "covered-by-vision-fallback"
+        and entry.action in LEGACY_BASELINE_COMPATIBLE_ACTIONS
+    ):
+        return LEGACY_BASELINE_ACTION
+    return entry.action
 
 
 def _detect_moved(
