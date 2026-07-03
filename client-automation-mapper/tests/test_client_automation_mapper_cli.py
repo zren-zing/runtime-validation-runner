@@ -79,6 +79,124 @@ def test_assess_uia_coverage_passes_for_covered_entries(tmp_path: Path, capsys) 
     assert [entry["status"] for entry in payload["entries"]] == ["covered"]
 
 
+def test_infer_business_combines_uia_and_vision_evidence_for_review(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(
+        tmp_path,
+        {
+            "businessDomains": [
+                {"businessDomain": "domain-a", "tokens": ["area-a", "primary-area"]},
+                {"businessDomain": "domain-b", "tokens": ["area-b"]},
+            ],
+            "uiaCandidates": [
+                {
+                    "target": "domain-a-nav",
+                    "automationId": "switch.panel.nav.area-a",
+                    "name": "Switch panel nav area-a",
+                    "controlType": "ButtonControl",
+                },
+                {
+                    "target": "domain-a-list",
+                    "automationId": "primary-area.list",
+                    "name": "",
+                    "controlType": "GroupControl",
+                },
+            ],
+            "visionCandidates": [
+                {"region": "right.panel", "text": "Area A", "confidence": 0.91},
+                {"region": "toolbar", "text": "Area B", "confidence": 0.65},
+            ],
+        },
+    )
+
+    exit_code = main(["infer-business", "--automation-root", str(root), "--fixture", str(fixture)])
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["command"] == "infer-business"
+    assert payload["status"] == "review-required"
+    assert payload["primary"]["businessDomain"] == "domain-a"
+    assert payload["primary"]["confidence"] >= 0.8
+    assert payload["primary"]["reviewState"] == "generated"
+    assert "domain-a-nav" in payload["primary"]["targets"]
+    assert any("UIA" in item for item in payload["primary"]["evidence"])
+    assert any("vision" in item for item in payload["primary"]["evidence"])
+    assert payload["reviewQuestions"] == [
+        {
+            "question": "Confirm captured state belongs to business domain 'domain-a'.",
+            "defaultAnswer": "confirm",
+            "options": ["confirm", "choose-alternative", "reject"],
+        }
+    ]
+
+
+def test_infer_business_asks_disambiguation_when_domains_conflict(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(
+        tmp_path,
+        {
+            "businessDomains": [
+                {"businessDomain": "domain-a", "tokens": ["area-a"]},
+                {"businessDomain": "domain-b", "tokens": ["area-b"]},
+            ],
+            "uiaCandidates": [
+                {
+                    "target": "domain-a-nav",
+                    "automationId": "switch.panel.nav.area-a",
+                    "name": "Switch panel nav area-a",
+                    "controlType": "ButtonControl",
+                },
+                {
+                    "target": "domain-b-nav",
+                    "automationId": "switch.panel.nav.area-b",
+                    "name": "Switch panel nav area-b",
+                    "controlType": "ButtonControl",
+                },
+            ],
+            "visionCandidates": [
+                {"region": "right.panel", "text": "Area A Area B", "confidence": 0.9},
+            ],
+        },
+    )
+
+    exit_code = main(["infer-business", "--automation-root", str(root), "--fixture", str(fixture)])
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "needs-disambiguation"
+    assert [candidate["businessDomain"] for candidate in payload["candidates"][:2]] == ["domain-a", "domain-b"]
+    assert payload["reviewQuestions"][0]["question"] == (
+        "Captured state has competing business-domain signals; choose the intended domain."
+    )
+    assert payload["reviewQuestions"][0]["options"] == ["domain-a", "domain-b", "reject"]
+
+
+def test_infer_business_requires_configured_domain_rules(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(
+        tmp_path,
+        {
+            "uiaCandidates": [
+                {
+                    "target": "domain-a-nav",
+                    "automationId": "switch.panel.nav.area-a",
+                    "name": "Switch panel nav area-a",
+                    "controlType": "ButtonControl",
+                }
+            ],
+            "visionCandidates": [{"region": "right.panel", "text": "Area A", "confidence": 0.91}],
+        },
+    )
+
+    exit_code = main(["infer-business", "--automation-root", str(root), "--fixture", str(fixture)])
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "needs-disambiguation"
+    assert payload["candidates"] == []
+    assert payload["reviewQuestions"][0]["question"] == "No business-domain rules matched; provide mapper-reviewed domain rules."
+
+
 def test_assess_uia_coverage_blocks_physical_input_actions(tmp_path: Path, capsys) -> None:
     root = _automation_root(tmp_path, action="right_click")
     fixture = _fixture(tmp_path, {"submit-button": {"exposed": True, "candidate_count": 1, "supports_action": True}})
@@ -564,6 +682,26 @@ def test_discover_uia_live_success_writes_generated_locators(
     assert locators.locators["submit-button"].uia.selectors["automationId"] == "submit"
 
 
+def test_uia_candidate_target_disambiguates_same_automation_id_with_name() -> None:
+    primary_item = _FakeControl(
+        automation_id="QGuiApplication.Main.QQuickPopupItem.ThemeMenuItem",
+        name="Primary item",
+        control_type="MenuItemControl",
+    )
+    secondary_item = _FakeControl(
+        automation_id="QGuiApplication.Main.QQuickPopupItem.ThemeMenuItem",
+        name="Secondary item",
+        control_type="MenuItemControl",
+    )
+
+    first = mapper_module._uia_candidate(primary_item, parent_path="menu", depth=2, captured_at="now")
+    second = mapper_module._uia_candidate(secondary_item, parent_path="menu", depth=2, captured_at="now")
+
+    assert first["target"] != second["target"]
+    assert first["target"].endswith("primary-item")
+    assert second["target"].endswith("secondary-item")
+
+
 def test_discover_uia_rejects_missing_fixture(tmp_path: Path, capsys) -> None:
     root = _automation_root(tmp_path)
 
@@ -691,6 +829,323 @@ def test_capture_session_deduplicates_seen_fingerprints(
     payload = _stdout_json(capsys)
     assert len(payload["pages"]) == 1
     assert payload["pages"][0]["pageId"] == "login"
+
+
+def test_capture_session_can_force_capture_unchanged_uia_state(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    decisions = tmp_path / "decisions.jsonl"
+    decisions.write_text(
+        "\n".join(
+            [
+                json.dumps({"action": "save", "pageId": "before-menu"}),
+                json.dumps({"action": "save", "pageId": "right-click-menu"}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    sample = [_candidate("device-node", "device.node", "Device node", "TreeItemControl")]
+    monkeypatch.setattr(mapper_module, "_iter_capture_session_samples", lambda **kwargs: iter([sample, sample]))
+
+    exit_code = main(
+        [
+            "capture-session",
+            "--automation-root",
+            str(root),
+            "--process-name",
+            "ClientApp.exe",
+            "--decision-script",
+            str(decisions),
+            "--capture-unchanged",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert [page["pageId"] for page in payload["pages"]] == ["before-menu", "right-click-menu"]
+    assert payload["pages"][1]["duplicateFingerprint"] is True
+    assert (root / "evidence" / "right-click-menu.uia.json").is_file()
+    pages = yaml.safe_load((root / "pages.yaml").read_text(encoding="utf-8"))
+    assert pages["pages"][1]["duplicateFingerprint"] is True
+
+
+def test_capture_session_ready_confirm_auto_saves_without_user_merge_decision(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    sample = [_candidate("device-node", "device.node", "Device node", "TreeItemControl")]
+    monkeypatch.setattr(mapper_module, "_iter_capture_session_samples", lambda **kwargs: iter([sample, sample]))
+
+    exit_code = main(
+        [
+            "capture-session",
+            "--automation-root",
+            str(root),
+            "--process-name",
+            "ClientApp.exe",
+            "--capture-unchanged",
+            "--ready-confirm",
+            "--max-captures",
+            "2",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert [page["pageId"] for page in payload["pages"]] == ["capture-001", "capture-002"]
+    assert payload["pages"][1]["duplicateFingerprint"] is True
+    assert payload["pages"][0]["source"] == "user-ready-confirmed"
+    assert payload["pages"][1]["source"] == "user-ready-confirmed"
+    assert (root / "evidence" / "capture-001.uia.json").is_file()
+    assert (root / "evidence" / "capture-002.uia.json").is_file()
+
+
+def test_capture_session_ready_confirm_happens_before_sampling(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    events: list[str] = []
+    sample = [_candidate("device-node", "device.node", "Device node", "TreeItemControl")]
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": events.append("confirm") or "")
+
+    def fake_samples(**kwargs):
+        events.append("uia")
+        return iter([sample])
+
+    monkeypatch.setattr(mapper_module, "_iter_capture_session_samples", fake_samples)
+
+    exit_code = main(
+        [
+            "capture-session",
+            "--automation-root",
+            str(root),
+            "--process-name",
+            "ClientApp.exe",
+            "--ready-confirm",
+            "--max-captures",
+            "1",
+        ]
+    )
+
+    assert exit_code == 0
+    _stdout_json(capsys)
+    assert events == ["confirm", "uia"]
+
+
+def test_capture_session_records_visual_change_when_uia_is_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    sample = [_candidate("device-node", "device.node", "Device node", "TreeItemControl")]
+    monkeypatch.setattr(mapper_module, "_iter_capture_session_samples", lambda **kwargs: iter([sample, sample]))
+    monkeypatch.setattr(mapper_module, "_iter_capture_session_visual_samples", lambda **kwargs: iter([b"closed", b"menu-open"]))
+
+    exit_code = main(
+        [
+            "capture-session",
+            "--automation-root",
+            str(root),
+            "--process-name",
+            "ClientApp.exe",
+            "--capture-unchanged",
+            "--ready-confirm",
+            "--capture-visual",
+            "--max-captures",
+            "2",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["pages"][0]["signals"] == {
+        "userReady": True,
+        "uiaChanged": True,
+        "visualChanged": True,
+    }
+    assert payload["pages"][1]["signals"] == {
+        "userReady": True,
+        "uiaChanged": False,
+        "visualChanged": True,
+    }
+    assert payload["pages"][1]["duplicateFingerprint"] is True
+    assert payload["pages"][0]["visualEvidence"] == "evidence/capture-001.visual.bin"
+    assert payload["pages"][1]["visualEvidence"] == "evidence/capture-002.visual.bin"
+    assert payload["pages"][0]["visualHash"] != payload["pages"][1]["visualHash"]
+    assert (root / "evidence" / "capture-001.visual.bin").read_bytes() == b"closed"
+    assert (root / "evidence" / "capture-002.visual.bin").read_bytes() == b"menu-open"
+
+
+def test_capture_session_records_unchanged_visual_signal(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    samples = [
+        [_candidate("device-node", "device.node", "Device node", "TreeItemControl")],
+        [_candidate("folder-node", "folder.node", "Folder node", "TreeItemControl")],
+    ]
+    monkeypatch.setattr(mapper_module, "_iter_capture_session_samples", lambda **kwargs: iter(samples))
+    monkeypatch.setattr(mapper_module, "_iter_capture_session_visual_samples", lambda **kwargs: iter([b"same", b"same"]))
+
+    exit_code = main(
+        [
+            "capture-session",
+            "--automation-root",
+            str(root),
+            "--process-name",
+            "ClientApp.exe",
+            "--ready-confirm",
+            "--capture-visual",
+            "--max-captures",
+            "2",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["pages"][0]["signals"] == {
+        "userReady": True,
+        "uiaChanged": True,
+        "visualChanged": True,
+    }
+    assert payload["pages"][1]["signals"] == {
+        "userReady": True,
+        "uiaChanged": True,
+        "visualChanged": False,
+    }
+    assert payload["pages"][0]["visualHash"] == payload["pages"][1]["visualHash"]
+
+
+def test_capture_session_reads_visual_fixture_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    visual_dir = tmp_path / "visual"
+    visual_dir.mkdir()
+    (visual_dir / "001.bin").write_bytes(b"first-state")
+    (visual_dir / "002.bin").write_bytes(b"second-state")
+    sample = [_candidate("device-node", "device.node", "Device node", "TreeItemControl")]
+    monkeypatch.setattr(mapper_module, "_iter_capture_session_samples", lambda **kwargs: iter([sample, sample]))
+
+    exit_code = main(
+        [
+            "capture-session",
+            "--automation-root",
+            str(root),
+            "--process-name",
+            "ClientApp.exe",
+            "--capture-unchanged",
+            "--ready-confirm",
+            "--capture-visual",
+            "--visual-fixture-dir",
+            str(visual_dir),
+            "--max-captures",
+            "2",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["pages"][0]["visualHash"] != payload["pages"][1]["visualHash"]
+    assert (root / "evidence" / "capture-001.visual.bin").read_bytes() == b"first-state"
+    assert (root / "evidence" / "capture-002.visual.bin").read_bytes() == b"second-state"
+
+
+def test_capture_session_live_visual_uses_window_capture(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    sample = [_candidate("device-node", "device.node", "Device node", "TreeItemControl")]
+    captured_selectors: list[dict[str, object] | None] = []
+
+    monkeypatch.setattr(mapper_module, "_iter_capture_session_samples", lambda **kwargs: iter([sample]))
+
+    def fake_capture(**kwargs) -> bytes:
+        captured_selectors.append(kwargs["selector"])
+        return b"window-image"
+
+    monkeypatch.setattr(mapper_module, "_capture_live_visual_sample", fake_capture)
+
+    exit_code = main(
+        [
+            "capture-session",
+            "--automation-root",
+            str(root),
+            "--process-name",
+            "ClientApp.exe",
+            "--ready-confirm",
+            "--capture-visual",
+            "--max-captures",
+            "1",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert captured_selectors == [{"type": "process-name", "value": "ClientApp.exe"}]
+    assert payload["pages"][0]["signals"]["visualChanged"] is True
+    assert (root / "evidence" / "capture-001.visual.bin").read_bytes() == b"window-image"
+
+
+def test_live_visual_capture_requires_target_window_selector() -> None:
+    with pytest.raises(ValueError, match="target selector is required"):
+        mapper_module._capture_live_visual_sample(
+            selector=None,
+            window_title=None,
+            timeout_s=0.1,
+        )
+
+
+def test_capture_session_fails_when_visual_fixture_count_is_short(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    visual_dir = tmp_path / "visual"
+    visual_dir.mkdir()
+    (visual_dir / "001.bin").write_bytes(b"only-state")
+    sample = [_candidate("device-node", "device.node", "Device node", "TreeItemControl")]
+    monkeypatch.setattr(mapper_module, "_iter_capture_session_samples", lambda **kwargs: iter([sample, sample]))
+
+    exit_code = main(
+        [
+            "capture-session",
+            "--automation-root",
+            str(root),
+            "--process-name",
+            "ClientApp.exe",
+            "--capture-unchanged",
+            "--ready-confirm",
+            "--capture-visual",
+            "--visual-fixture-dir",
+            str(visual_dir),
+            "--max-captures",
+            "2",
+        ]
+    )
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "has 1 files but max captures requires 2" in payload["errors"][0]["message"]
 
 
 def test_capture_session_accepts_pid_selector(
@@ -944,19 +1399,77 @@ def test_apply_feedback_writes_reviewable_map_patch(tmp_path: Path, capsys) -> N
         "apiVersion": "client-automation-map-patch.v1",
         "feedbackRunId": "run-001",
         "scenarioId": "login",
+        "windowBindingId": "binding-001",
         "changes": [
             {
                 "changeId": "change-001",
                 "type": "capture-required",
                 "reviewState": "generated",
                 "sourceEventId": "event-001",
+                "scenarioStepId": "open-menu",
                 "target": "device-node",
                 "action": "right_click",
+                "status": "dynamic-state-missing",
+                "severity": None,
                 "reason": "context menu item missing",
                 "requestedMapperAction": "capture-context-menu",
+                "candidateHints": [],
+                "evidence": [],
             }
         ],
     }
+
+
+def test_apply_feedback_preserves_execution_context_for_mapper_followup(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    feedback = _feedback_file(
+        tmp_path,
+        {
+            "apiVersion": "client-automation-feedback.v1",
+            "scenarioId": "login",
+            "runId": "run-001",
+            "windowBindingId": "binding-001",
+            "sourceHashes": _source_hashes(root),
+            "events": [
+                {
+                    "eventId": "event-001",
+                    "kind": "Mapping",
+                    "scenarioStepId": "open-menu",
+                    "action": "right_click",
+                    "target": "device-node",
+                    "status": "dynamic-state-missing",
+                    "severity": "blocking",
+                    "reason": "context menu item missing",
+                    "requestedMapperAction": "capture-state",
+                    "candidateHints": [{"target": "device-node-menu"}],
+                    "evidence": [{"kind": "uia", "path": "evidence/menu.uia.json"}],
+                }
+            ],
+        },
+    )
+    output = tmp_path / "reports" / "map-patch.json"
+
+    exit_code = main(
+        [
+            "apply-feedback",
+            "--automation-root",
+            str(root),
+            "--feedback",
+            str(feedback),
+            "--output",
+            str(output),
+        ]
+    )
+
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert exit_code == 0
+    assert capsys.readouterr().out == ""
+    assert payload["windowBindingId"] == "binding-001"
+    assert payload["changes"][0]["scenarioStepId"] == "open-menu"
+    assert payload["changes"][0]["status"] == "dynamic-state-missing"
+    assert payload["changes"][0]["severity"] == "blocking"
+    assert payload["changes"][0]["candidateHints"] == [{"target": "device-node-menu"}]
+    assert payload["changes"][0]["evidence"] == [{"kind": "uia", "path": "evidence/menu.uia.json"}]
 
 
 def test_apply_feedback_missing_feedback_emits_structured_error(
@@ -1240,10 +1753,15 @@ def test_apply_feedback_consumes_testing_feedback_event_contract(tmp_path: Path,
             "type": "capture-required",
             "reviewState": "generated",
             "sourceEventId": "event-001",
+            "scenarioStepId": "open-menu",
             "target": "device-node",
             "action": "right_click",
+            "status": "locator-missing",
+            "severity": "blocking",
             "reason": "target locator was not found",
             "requestedMapperAction": "repair-locator",
+            "candidateHints": [],
+            "evidence": [],
         }
     ]
 
@@ -1340,10 +1858,15 @@ def test_apply_feedback_skips_evidence_and_non_object_events(tmp_path: Path, cap
             "type": "capture-required",
             "reviewState": "generated",
             "sourceEventId": "event-mapping",
+            "scenarioStepId": None,
             "target": "submit-button",
             "action": "click",
+            "status": None,
+            "severity": None,
             "reason": "locator missing",
             "requestedMapperAction": "capture-state",
+            "candidateHints": [],
+            "evidence": [],
         }
     ]
 
@@ -1454,6 +1977,77 @@ def test_discover_vision_fixture_success(tmp_path: Path, capsys) -> None:
     assert payload["errors"] == []
 
 
+def test_discover_vision_rejects_artifact_from_different_window_binding(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(
+        tmp_path,
+        {
+            "candidates": [],
+            "artifacts": [
+                {
+                    "path": "evidence/screen.bin",
+                    "kind": "target-window-screenshot",
+                    "classification": "derived",
+                    "windowBindingId": "other-binding",
+                }
+            ],
+        },
+    )
+
+    exit_code = main(
+        [
+            "discover-vision",
+            "--automation-root",
+            str(root),
+            "--window-binding",
+            str(_window_binding(tmp_path)),
+            "--fixture",
+            str(fixture),
+        ]
+    )
+
+    assert exit_code == 2
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert payload["errors"][0]["path"] == "artifacts[0]"
+    assert "windowBindingId mismatch" in payload["errors"][0]["message"]
+
+
+def test_discover_vision_rejects_artifact_without_window_binding(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    fixture = _fixture(
+        tmp_path,
+        {
+            "candidates": [],
+            "artifacts": [
+                {
+                    "path": "evidence/screen.bin",
+                    "kind": "target-window-screenshot",
+                    "classification": "derived",
+                }
+            ],
+        },
+    )
+
+    exit_code = main(
+        [
+            "discover-vision",
+            "--automation-root",
+            str(root),
+            "--window-binding",
+            str(_window_binding(tmp_path)),
+            "--fixture",
+            str(fixture),
+        ]
+    )
+
+    assert exit_code == 2
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert payload["errors"][0]["path"] == "artifacts[0]"
+    assert "missing windowBindingId" in payload["errors"][0]["message"]
+
+
 def test_discover_vision_rejects_restricted_artifact_without_debug_retention(tmp_path: Path, capsys) -> None:
     root = _automation_root(tmp_path)
     artifact = tmp_path / "raw.png"
@@ -1491,7 +2085,12 @@ def test_discover_vision_debug_retention_allows_restricted_artifact(tmp_path: Pa
     root = _automation_root(tmp_path)
     fixture = _fixture(
         tmp_path,
-        {"candidates": [], "artifacts": [{"kind": "raw-screenshot", "classification": "restricted"}]},
+        {
+            "candidates": [],
+            "artifacts": [
+                {"kind": "raw-screenshot", "classification": "restricted", "windowBindingId": "binding-1"},
+            ],
+        },
     )
 
     exit_code = main(
@@ -1511,7 +2110,9 @@ def test_discover_vision_debug_retention_allows_restricted_artifact(tmp_path: Pa
     payload = _stdout_json(capsys)
     assert payload["status"] == "passed"
     assert payload["debug_retain_raw"] is True
-    assert payload["artifacts"] == [{"kind": "raw-screenshot", "classification": "restricted"}]
+    assert payload["artifacts"] == [
+        {"kind": "raw-screenshot", "classification": "restricted", "windowBindingId": "binding-1"}
+    ]
 
 
 def test_discover_vision_allows_restricted_candidate_without_debug_retention(tmp_path: Path, capsys) -> None:
@@ -2121,6 +2722,25 @@ def _candidate(target: str, automation_id: str, name: str, control_type: str) ->
             "controlType": control_type,
         },
     }
+
+
+class _FakeRect:
+    left = 0
+    top = 0
+    right = 100
+    bottom = 30
+
+
+class _FakeControl:
+    def __init__(self, *, automation_id: str, name: str, control_type: str) -> None:
+        self.AutomationId = automation_id
+        self.Name = name
+        self.ControlTypeName = control_type
+        self.BoundingRectangle = _FakeRect()
+        self.IsEnabled = True
+        self.IsOffscreen = False
+        self.ProcessId = 1
+        self.NativeWindowHandle = 0
 
 
 def _window_binding(tmp_path: Path) -> Path:

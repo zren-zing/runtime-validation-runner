@@ -1,0 +1,13 @@
+apiVersion: client-automation-contracts.v1
+kind: LocatorSet
+metadata:
+  app: app-id
+  owner: owner-team
+locators:
+  main-content:
+    uia:
+      target: main-content
+      selectors:
+        automationId: main.content
+        controlType: PaneControl
+      reviewState: reviewed

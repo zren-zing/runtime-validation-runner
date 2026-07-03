@@ -43,6 +43,9 @@ In scope:
 - `discover-uia`: collect candidate UIA anchors from the target window.
 - `discover-vision`: collect target-window visual candidates, text regions, and
   template candidates.
+- `infer-business`: infer the business domain of a captured state from UIA
+  signals plus target-window vision signals, then emit review questions for
+  human confirmation or disambiguation.
 - `validate`: schema, semantic, uniqueness, secret, review-state, and fallback
   checks.
 - `doctor`: explain why a locator is missing, ambiguous, weak, visually
@@ -89,7 +92,7 @@ All lanes are part of the target skill, not separate future versions.
 2. Discover UIA candidates:
 
    ```powershell
-   python client-automation-mapper/scripts/map.py discover-uia `
+   python client-automation-mapper/scripts/client_automation_mapper.py discover-uia `
      --exe <client-executable> `
      --window-title <target-window-title> `
      --output scripts/client-automation/evidence/uia-discovery.json
@@ -98,7 +101,7 @@ All lanes are part of the target skill, not separate future versions.
 3. Inspect candidates:
 
    ```powershell
-   python client-automation-mapper/scripts/map.py doctor `
+   python client-automation-mapper/scripts/client_automation_mapper.py doctor `
      --discovery scripts/client-automation/evidence/uia-discovery.json `
      --query login
    ```
@@ -108,7 +111,7 @@ All lanes are part of the target skill, not separate future versions.
 5. Assess UIA coverage:
 
    ```powershell
-  python client-automation-mapper/scripts/map.py assess-uia-coverage `
+  python client-automation-mapper/scripts/client_automation_mapper.py assess-uia-coverage `
      --automation-root scripts/client-automation `
      --scenario scripts/client-automation/scenarios/smoke.yaml `
      --window-binding build/client-automation/<run-id>/window-binding.json `
@@ -118,7 +121,7 @@ All lanes are part of the target skill, not separate future versions.
 6. If UIA coverage is incomplete, discover visual fallback candidates:
 
    ```powershell
-   python client-automation-mapper/scripts/map.py discover-vision `
+   python client-automation-mapper/scripts/client_automation_mapper.py discover-vision `
      --automation-root scripts/client-automation `
      --window-binding build/client-automation/<run-id>/window-binding.json `
      --output build/client-automation/<run-id>/vision-discovery.json
@@ -127,7 +130,7 @@ All lanes are part of the target skill, not separate future versions.
 7. Validate maps and fallbacks:
 
    ```powershell
-   python client-automation-mapper/scripts/map.py validate `
+   python client-automation-mapper/scripts/client_automation_mapper.py validate `
      --automation-root scripts/client-automation
    ```
 
@@ -236,7 +239,7 @@ Rules:
 Command:
 
 ```powershell
-python client-automation-mapper/scripts/map.py discover-uia `
+python client-automation-mapper/scripts/client_automation_mapper.py discover-uia `
   --automation-root scripts/client-automation `
   --exe <client-executable> `
   --window-title <target-window-title>
@@ -269,7 +272,7 @@ mode.
 Command:
 
 ```powershell
-python client-automation-mapper/scripts/map.py discover-vision `
+python client-automation-mapper/scripts/client_automation_mapper.py discover-vision `
   --automation-root scripts/client-automation `
   --window-binding build/client-automation/<run-id>/window-binding.json `
   --output scripts/client-automation/evidence/vision-discovery.json
@@ -291,6 +294,69 @@ Raw OCR text is not persisted by default. Persisted discovery output stores only
 minimized derivatives: bounding boxes, normalized anchors, confidence, and
 non-reversible token hashes. Raw text or crops require explicit debug mode,
 `restricted` classification, encryption at rest, and short-lived retention.
+
+## Business Inference
+
+Mapper must minimize manual authoring. After a user or automation navigates to a
+client state, mapper combines UIA discovery and target-window vision discovery
+to infer which business domain the state belongs to. UIA provides structural
+signals such as automation IDs, names, roles, hierarchy, bounds, and selected
+navigation controls. Vision provides target-window-only visible text, icon,
+region, and layout signals. Neither signal is trusted alone.
+
+Command:
+
+```powershell
+python client-automation-mapper/scripts/client_automation_mapper.py infer-business `
+  --automation-root scripts/client-automation `
+  --fixture scripts/client-automation/evidence/captured-state.json `
+  --output scripts/client-automation/evidence/business-inference.json
+```
+
+The command outputs generated candidates, confidence, evidence, proposed
+targets, alternatives, and review questions:
+
+```json
+{
+  "command": "infer-business",
+  "status": "review-required",
+  "primary": {
+    "businessDomain": "<business-domain>",
+    "confidence": 0.86,
+    "reviewState": "generated",
+    "targets": ["<target-key>"],
+    "evidence": ["UIA matched <token>", "vision matched <token>"],
+    "alternatives": []
+  },
+  "reviewQuestions": [
+    {
+      "question": "Confirm captured state belongs to business domain '<business-domain>'.",
+      "defaultAnswer": "confirm",
+      "options": ["confirm", "choose-alternative", "reject"]
+    }
+  ]
+}
+```
+
+When signals conflict or confidence is low, mapper must ask a focused question
+instead of guessing:
+
+```json
+{
+  "status": "needs-disambiguation",
+  "reviewQuestions": [
+    {
+      "question": "Captured state has competing business-domain signals; choose the intended domain.",
+      "options": ["<domain-a>", "<domain-b>", "reject"]
+    }
+  ]
+}
+```
+
+Review is a confirmation gate, not manual map authoring. The user confirms the
+business domain or chooses an alternative; mapper remains responsible for
+merging the inferred state into reviewable `pages.yaml`, `locators.yaml`,
+`flows.yaml`, and scenario suggestions.
 
 ## Locator Quality Model
 
@@ -396,7 +462,7 @@ Policy:
 Review command:
 
 ```powershell
-python client-automation-mapper/scripts/map.py mark-reviewed `
+python client-automation-mapper/scripts/client_automation_mapper.py mark-reviewed `
   --automation-root scripts/client-automation `
   --target login.submit.button `
   --lane uia
@@ -440,7 +506,7 @@ does not expose enough stable automation properties for a flow or scenario.
 Command:
 
 ```powershell
-python client-automation-mapper/scripts/map.py assess-uia-coverage `
+python client-automation-mapper/scripts/client_automation_mapper.py assess-uia-coverage `
   --automation-root scripts/client-automation `
   --scenario scripts/client-automation/scenarios/records.yaml `
   --window-binding build/client-automation/<run-id>/window-binding.json `
@@ -512,7 +578,7 @@ fingerprint, binding, or schema version changes.
 Command:
 
 ```powershell
-python client-automation-mapper/scripts/map.py validate-vision `
+python client-automation-mapper/scripts/client_automation_mapper.py validate-vision `
   --automation-root scripts/client-automation `
   --discovery build/client-automation/<run-id>/vision-discovery.json
 ```
@@ -538,7 +604,7 @@ Doctor is the primary DX surface.
 Command:
 
 ```powershell
-python client-automation-mapper/scripts/map.py doctor `
+python client-automation-mapper/scripts/client_automation_mapper.py doctor `
   --automation-root scripts/client-automation `
   --target login.submit.button
 ```
@@ -605,6 +671,7 @@ Defaults:
 | --- | --- | --- | --- | --- |
 | `client-automation-mapper discover-uia` | `--automation-root`, target selector | `--output`, `--fixture` | UIA discovery JSON | `0` pass, `1` discovery error |
 | `client-automation-mapper discover-vision` | `--automation-root`, `--window-binding` | `--output`, `--debug-retain-raw` | vision discovery JSON | `0` pass, `1` discovery error, `2` privacy violation |
+| `client-automation-mapper infer-business` | `--automation-root`, `--fixture` | `--output` | business inference JSON | `0` review-ready or disambiguation-needed, `1` input error |
 | `client-automation-mapper validate` | `--automation-root` | `--scenario`, `--all`, `--ci` | validation JSON | `0` pass, `1` validation error |
 | `client-automation-mapper assess-uia-coverage` | `--automation-root`, `--window-binding` | `--scenario`, `--all`, `--output`, `--fixture` | coverage snapshot JSON | `0` covered, `1` unresolved gap, `2` stale input |
 | `client-automation-mapper validate-vision` | `--automation-root` | `--discovery`, `--all`, `--ci` | validation JSON | `0` pass, `1` unsafe fallback |
@@ -613,6 +680,22 @@ Defaults:
 
 Target selector is one of `--exe`, `--process-name`, or an existing
 `--window-binding`.
+
+## Implementation Structure
+
+- `scripts/client_automation_mapper.py`: stable CLI entry point and command
+  dispatch.
+- `scripts/mapper/discovery/uia.py`: target-window UIA discovery, candidate
+  walking, and selector extraction.
+- `scripts/mapper/discovery/vision.py`: target-window visual capture helpers.
+- `scripts/mapper/capture/session.py`: manual-navigation plus automatic
+  capture-session orchestration.
+- `scripts/mapper/inference/business.py`: UIA + vision business-domain
+  inference and review questions.
+- `scripts/mapper/validation/contracts.py`: map contract loading, review-state
+  checks, and coverage snapshot helpers.
+- `scripts/mapper/hygiene/evidence.py`: evidence traversal and cleanup safety.
+- `scripts/mapper/io/files.py`: JSON/YAML/source file helpers.
 
 ## Map Diff And Regeneration
 
@@ -719,6 +802,8 @@ Completion requires:
 - Shared schema package is used by mapper and testing.
 - `discover-uia` produces stable candidate evidence.
 - `discover-vision` produces target-window scoped visual candidates.
+- `infer-business` produces business-domain candidates and review questions
+  from UIA plus target-window vision signals.
 - `validate` checks schema, references, secrets, review state, and fallback
   readiness.
 - `assess-uia-coverage` reports UIA gaps with scenario, flow, step, target,

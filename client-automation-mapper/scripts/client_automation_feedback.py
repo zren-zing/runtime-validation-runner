@@ -41,6 +41,7 @@ def map_patch_from_feedback(feedback: Mapping[str, object]) -> dict[str, object]
         "apiVersion": MAP_PATCH_API_VERSION,
         "feedbackRunId": feedback.get("runId"),
         "scenarioId": feedback.get("scenarioId"),
+        "windowBindingId": feedback.get("windowBindingId"),
         "changes": changes,
     }
 
@@ -56,8 +57,13 @@ def _change_from_event(index: int, event: Mapping[str, object]) -> dict[str, obj
         "type": "capture-required",
         "reviewState": "generated",
         "sourceEventId": event.get("eventId"),
+        "scenarioStepId": event.get("scenarioStepId"),
         "target": event.get("target"),
         "action": event.get("action"),
+        "status": event.get("status"),
+        "severity": event.get("severity"),
         "reason": event.get("reason"),
         "requestedMapperAction": event.get("requestedMapperAction"),
+        "candidateHints": list(event.get("candidateHints", [])) if isinstance(event.get("candidateHints"), list) else [],
+        "evidence": list(event.get("evidence", [])) if isinstance(event.get("evidence"), list) else [],
     }

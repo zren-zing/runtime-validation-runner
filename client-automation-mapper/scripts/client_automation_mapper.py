@@ -3,14 +3,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import subprocess
 import sys
-from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
-import yaml
 
 if __package__ in {None, ""}:
     repo_root = Path(__file__).resolve().parents[1]
@@ -20,44 +17,93 @@ if __package__ in {None, ""}:
 from scripts.client_automation_contracts import (
     API_VERSION,
     FlowSet,
-    LocatorDefinition,
-    LocatorLaneDefinition,
     LocatorSet,
     ReviewState,
     ScenarioDefinitionV1,
     VISION_DRIVER,
-    compile_dry_run,
-    load_flow_set_yaml,
-    load_locator_set_yaml,
-    load_scenario_yaml,
 )
-from scripts.client_automation_coverage import CoverageEntry, evaluate_coverage
+from scripts.client_automation_coverage import CoverageEntry
 from scripts.client_automation_feedback import load_feedback, map_patch_from_feedback
+from scripts.mapper.inference.business import (
+    business_inference_status,
+    business_review_questions,
+    infer_business_candidates,
+    infer_business_payload,
+)
+from scripts.mapper.hygiene.evidence import (
+    delete_evidence_files,
+    evidence_files,
+    is_inside,
+    remove_empty_dirs,
+    unsafe_evidence_root_error,
+)
+from scripts.mapper.discovery.uia import (
+    candidate_path,
+    candidate_selectors,
+    candidate_target,
+    discover_live_uia_candidates,
+    iter_capture_session_samples,
+    iter_top_level_uia_windows,
+    safe_bool_attr,
+    safe_bounds,
+    safe_int_attr,
+    safe_str_attr,
+    safe_visible,
+    slug,
+    uia_candidate,
+    wait_for_uia_window,
+    walk_uia_candidates,
+    window_matches,
+)
+from scripts.mapper.discovery.vision import (
+    capture_live_visual_sample,
+    capture_uia_window_image,
+    capture_uia_window_png,
+    iter_capture_session_visual_samples,
+    native_window_handle,
+    window_bounds,
+)
+from scripts.mapper.capture.session import CaptureSessionConfig, CaptureSessionDeps, run_capture_session
+from scripts.mapper.io.files import (
+    LoadedSource,
+    load_json_object,
+    load_yaml_mapping,
+    read_required,
+    read_source,
+    relative_name,
+    selected_scenarios,
+    try_read_source,
+    write_bytes_file,
+    write_json_file,
+    write_yaml_mapping,
+)
+from scripts.mapper.validation.contracts import (
+    CompiledScenario,
+    ci_fallback_errors,
+    ci_review_errors,
+    contract_result,
+    coverage_entries,
+    coverage_entry_json,
+    default_driver,
+    expanded_steps,
+    has_vision_selector,
+    lane_for_driver,
+    load_and_compile_selected,
+    load_contracts_and_scenarios,
+    load_locator_set,
+    vision_lane_errors,
+)
 
 
 PASSING_COVERAGE_STATUSES = frozenset(
     {"covered", "covered-by-vision-fallback", "weak-coverage"}
 )
 REVIEWED_STATES = frozenset({ReviewState.REVIEWED, ReviewState.CI_APPROVED})
-
-
-@dataclass(frozen=True, slots=True)
-class LoadedSource:
-    path: Path
-    relative_path: str
-    text: str
-
-
-@dataclass(frozen=True, slots=True)
-class CompiledScenario:
-    source: LoadedSource
-    scenario: ScenarioDefinitionV1
-    steps: tuple[object, ...]
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    if args.command == "infer-business":
+        return _infer_business_command(args)
     if args.command == "discover-uia":
         return _discover_uia_command(args)
     if args.command == "discover-vision":
@@ -112,6 +158,11 @@ def _build_parser() -> argparse.ArgumentParser:
     discover_vision.add_argument("--output")
     discover_vision.add_argument("--debug-retain-raw", action="store_true")
 
+    infer_business = subparsers.add_parser("infer-business")
+    _add_automation_root(infer_business)
+    infer_business.add_argument("--fixture", required=True)
+    infer_business.add_argument("--output")
+
     capture_session = subparsers.add_parser("capture-session")
     _add_automation_root(capture_session)
     capture_session.add_argument("--exe")
@@ -123,6 +174,10 @@ def _build_parser() -> argparse.ArgumentParser:
     capture_session.add_argument("--max-captures", type=int, default=0)
     capture_session.add_argument("--decision-script")
     capture_session.add_argument("--no-write-locators", action="store_true")
+    capture_session.add_argument("--capture-unchanged", action="store_true")
+    capture_session.add_argument("--ready-confirm", action="store_true")
+    capture_session.add_argument("--capture-visual", action="store_true")
+    capture_session.add_argument("--visual-fixture-dir")
 
     capture_state = subparsers.add_parser("capture-state")
     _add_automation_root(capture_state)
@@ -237,6 +292,8 @@ def _discover_vision_command(args: argparse.Namespace) -> int:
     candidates = _fixture_sequence(fixture, "candidates")
     artifacts = _fixture_sequence(fixture, "artifacts")
     privacy_errors = [] if args.debug_retain_raw else _restricted_artifact_errors(artifacts)
+    boundary_errors = _artifact_window_binding_errors(artifacts, window_binding)
+    privacy_errors.extend(boundary_errors)
     if privacy_errors:
         payload = _discover_vision_payload(
             "failed",
@@ -264,6 +321,32 @@ def _discover_vision_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def _infer_business_command(args: argparse.Namespace) -> int:
+    fixture, fixture_error = _load_fixture(Path(args.fixture))
+    if fixture_error is not None:
+        payload = {
+            "command": "infer-business",
+            "status": "failed",
+            "errors": [fixture_error],
+        }
+        write_error = _emit_or_write(payload, args.output)
+        if write_error is not None:
+            _emit({"command": "infer-business", "status": "failed", "errors": [write_error]})
+        return 1
+
+    payload = infer_business_payload(fixture or {})
+    write_error = _emit_or_write(payload, args.output)
+    if write_error is not None:
+        _emit({"command": "infer-business", "status": "failed", "errors": [write_error]})
+        return 1
+    return 0
+
+
+_infer_business_candidates = infer_business_candidates
+_business_inference_status = business_inference_status
+_business_review_questions = business_review_questions
+
+
 def _capture_session_command(args: argparse.Namespace) -> int:
     selector, selector_error = _live_target_selector(args)
     if selector_error is not None:
@@ -271,81 +354,39 @@ def _capture_session_command(args: argparse.Namespace) -> int:
         return 1
 
     root = Path(args.automation_root)
-    evidence_root = root / "evidence"
-    decisions, decision_error = _load_capture_decisions(args.decision_script)
-    if decision_error is not None:
-        _emit(_capture_session_payload("failed", [], [decision_error]))
-        return 1
-
-    saved_pages = _load_existing_pages(root)
-    seen_fingerprints = {
-        str(page.get("fingerprint"))
-        for page in saved_pages
-        if page.get("fingerprint")
-    }
-    sample_count = 0
-    try:
-        sample_iter = _iter_capture_session_samples(
-            selector=selector,
-            window_title=args.window_title,
-            timeout_s=args.timeout_s,
-            interval_s=args.interval_s,
-            max_captures=args.max_captures,
-        )
-        while True:
-            try:
-                candidates = next(sample_iter)
-            except StopIteration:
-                break
-            except KeyboardInterrupt:
-                break
-            fingerprint = _fingerprint_candidates(candidates)
-            if fingerprint in seen_fingerprints:
-                continue
-            sample_count += 1
-            decision = _next_capture_decision(decisions, sample_count, candidates, fingerprint)
-            action = str(decision.get("action", "save"))
-            page_id = str(decision.get("pageId") or f"page-{sample_count:03d}")
-            if action == "stop":
-                break
-            if action == "skip":
-                seen_fingerprints.add(fingerprint)
-                continue
-            if action not in {"save", "merge"}:
-                raise ValueError(f"unsupported capture decision action: {action}")
-
-            evidence_path = evidence_root / f"{page_id}.uia.json"
-            payload = _capture_page_payload(page_id, fingerprint, candidates)
-            write_error = _write_json_file(evidence_path, payload)
-            if write_error is not None:
-                _emit(_capture_session_payload("failed", saved_pages, [write_error]))
-                return 1
-            if not args.no_write_locators:
-                locator_error = _merge_generated_locators(root, candidates)
-                if locator_error is not None:
-                    _emit(_capture_session_payload("failed", saved_pages, [locator_error]))
-                    return 1
-            page_entry = {
-                "pageId": page_id,
-                "fingerprint": fingerprint,
-                "candidateCount": len(candidates),
-                "evidence": _relative_name(root, evidence_path),
-                "action": action,
-            }
-            saved_pages.append(page_entry)
-            seen_fingerprints.add(fingerprint)
-            pages_error = _write_pages_yaml(root, saved_pages)
-            if pages_error is not None:
-                _emit(_capture_session_payload("failed", saved_pages, [pages_error]))
-                return 1
-    except KeyboardInterrupt:
-        pass
-    except Exception as exc:
-        _emit(_capture_session_payload("failed", saved_pages, [_error("capture-session", str(exc))]))
-        return 1
-
-    _emit(_capture_session_payload("passed", saved_pages, []))
-    return 0
+    config = CaptureSessionConfig(
+        root=root,
+        selector=selector,
+        window_title=args.window_title,
+        timeout_s=args.timeout_s,
+        interval_s=args.interval_s,
+        max_captures=args.max_captures,
+        ready_confirm=args.ready_confirm,
+        capture_visual=args.capture_visual,
+        visual_fixture_dir=args.visual_fixture_dir,
+        capture_unchanged=args.capture_unchanged,
+        no_write_locators=args.no_write_locators,
+    )
+    deps = CaptureSessionDeps(
+        load_existing_pages=_load_existing_pages,
+        load_capture_decisions=_load_capture_decisions,
+        wait_for_capture_ready=_wait_for_capture_ready,
+        iter_uia_samples=_iter_capture_session_samples,
+        iter_visual_samples=_iter_capture_session_visual_samples,
+        fingerprint_candidates=_fingerprint_candidates,
+        visual_hash=_visual_hash,
+        capture_page_payload=_capture_page_payload,
+        write_json_file=_write_json_file,
+        write_bytes_file=_write_bytes_file,
+        merge_generated_locators=_merge_generated_locators,
+        relative_name=_relative_name,
+        write_pages_yaml=_write_pages_yaml,
+        next_capture_decision=_next_capture_decision,
+        error_factory=_error,
+        payload_factory=_capture_session_payload,
+        emit=_emit,
+    )
+    return run_capture_session(config, decisions_path=args.decision_script, deps=deps)
 
 
 def _capture_state_command(args: argparse.Namespace) -> int:
@@ -665,25 +706,7 @@ def _doctor_command(args: argparse.Namespace) -> int:
 
 
 def _load_and_compile_selected(root: Path, scenario: str | None, all_scenarios: bool) -> dict[str, object]:
-    result = _load_contracts_and_scenarios(root, scenario, all_scenarios)
-    errors = list(result["errors"])
-    flow_set = result["flow_set"]
-    locator_set = result["locator_set"]
-    compiled: list[CompiledScenario] = []
-    if errors or flow_set is None or locator_set is None:
-        return {"compiled": compiled, "errors": errors}
-
-    for source, loaded_scenario in result["scenarios"]:
-        try:
-            steps = compile_dry_run(
-                scenario=loaded_scenario,
-                flow_set=flow_set,
-                locator_set=locator_set,
-            )
-            compiled.append(CompiledScenario(source=source, scenario=loaded_scenario, steps=steps))
-        except ValueError as exc:
-            errors.append(_error(source.relative_path, str(exc)))
-    return {"compiled": compiled, "errors": errors}
+    return load_and_compile_selected(root, scenario, all_scenarios, error_factory=_error)
 
 
 def _load_contracts_and_scenarios(
@@ -691,47 +714,11 @@ def _load_contracts_and_scenarios(
     scenario: str | None,
     all_scenarios: bool,
 ) -> dict[str, object]:
-    if not root.is_dir():
-        return _contract_result(errors=[_error(str(root), "automation root is missing or not a directory")])
-
-    locator_source, locator_error = _read_required(root, "locators.yaml")
-    flow_source, flow_error = _read_required(root, "flows.yaml")
-    scenario_sources, scenario_errors = _selected_scenarios(root, scenario, all_scenarios)
-    errors = [error for error in (locator_error, flow_error) if error is not None]
-    errors.extend(scenario_errors)
-    if errors or locator_source is None or flow_source is None:
-        return _contract_result(errors=errors)
-
-    locator_set = None
-    flow_set = None
-    try:
-        locator_set = load_locator_set_yaml(locator_source.text)
-    except ValueError as exc:
-        errors.append(_error(locator_source.relative_path, str(exc)))
-    try:
-        flow_set = load_flow_set_yaml(flow_source.text)
-    except ValueError as exc:
-        errors.append(_error(flow_source.relative_path, str(exc)))
-
-    scenarios: list[tuple[LoadedSource, ScenarioDefinitionV1]] = []
-    for source in scenario_sources:
-        try:
-            scenarios.append((source, load_scenario_yaml(source.text)))
-        except ValueError as exc:
-            errors.append(_error(source.relative_path, str(exc)))
-    return _contract_result(locator_set=locator_set, flow_set=flow_set, scenarios=scenarios, errors=errors)
+    return load_contracts_and_scenarios(root, scenario, all_scenarios, error_factory=_error)
 
 
 def _load_locator_set(root: Path) -> tuple[LocatorSet | None, list[dict[str, str]]]:
-    if not root.is_dir():
-        return None, [_error(str(root), "automation root is missing or not a directory")]
-    locator_source, locator_error = _read_required(root, "locators.yaml")
-    if locator_error is not None or locator_source is None:
-        return None, [locator_error] if locator_error is not None else []
-    try:
-        return load_locator_set_yaml(locator_source.text), []
-    except ValueError as exc:
-        return None, [_error(locator_source.relative_path, str(exc))]
+    return load_locator_set(root, error_factory=_error)
 
 
 def _contract_result(
@@ -741,37 +728,11 @@ def _contract_result(
     scenarios: list[tuple[LoadedSource, ScenarioDefinitionV1]] | None = None,
     errors: list[dict[str, str]] | None = None,
 ) -> dict[str, object]:
-    return {
-        "locator_set": locator_set,
-        "flow_set": flow_set,
-        "scenarios": scenarios or [],
-        "errors": errors or [],
-    }
+    return contract_result(locator_set=locator_set, flow_set=flow_set, scenarios=scenarios, errors=errors)
 
 
 def _ci_review_errors(compiled: list[CompiledScenario]) -> list[dict[str, str]]:
-    errors: list[dict[str, str]] = []
-    for item in compiled:
-        for step in item.steps:
-            if step.locator is None:
-                continue
-            lane = _lane_for_driver(step.locator, step.via)
-            if lane is not None and lane.review_state not in REVIEWED_STATES:
-                errors.append(
-                    _error(
-                        item.source.relative_path,
-                        f"Step '{step.stepId}' primary lane '{step.via}' for target '{step.target}' is not reviewed",
-                    )
-                )
-            fallback = _lane_for_driver(step.locator, step.fallbackVia)
-            if step.fallbackVia == VISION_DRIVER and (fallback is None or fallback.review_state not in REVIEWED_STATES):
-                errors.append(
-                    _error(
-                        item.source.relative_path,
-                        f"Step '{step.stepId}' vision fallback for target '{step.target}' is not reviewed",
-                    )
-                )
-    return errors
+    return ci_review_errors(compiled, error_factory=_error)
 
 
 def _ci_fallback_errors(
@@ -779,56 +740,19 @@ def _ci_fallback_errors(
     flow_set: FlowSet | None,
     locator_set: LocatorSet | None,
 ) -> list[dict[str, str]]:
-    if flow_set is None or locator_set is None:
-        return []
-    errors: list[dict[str, str]] = []
-    for source, scenario in scenarios:
-        for step in _expanded_steps(scenario, flow_set):
-            fallback = step.fallbackVia if step.fallback_via_is_explicit else _default_driver(scenario, "fallbackVia")
-            if fallback != VISION_DRIVER or step.target is None:
-                continue
-            locator = locator_set.locators.get(step.target)
-            lane = locator.vision if locator is not None else None
-            if lane is None or lane.review_state not in REVIEWED_STATES:
-                errors.append(
-                    _error(
-                        source.relative_path,
-                        f"Step '{step.stepId}' vision fallback for target '{step.target}' is not reviewed",
-                    )
-                )
-    return errors
+    return ci_fallback_errors(scenarios, flow_set, locator_set, error_factory=_error)
 
 
 def _vision_lane_errors(locator_set: LocatorSet, ci: bool) -> tuple[list[dict[str, str]], int]:
-    errors: list[dict[str, str]] = []
-    checked = 0
-    for target, locator in locator_set.locators.items():
-        lane = locator.vision
-        if lane is None:
-            continue
-        checked += 1
-        if not _has_vision_selector(lane.selectors):
-            errors.append(_error("locators.yaml", f"Vision lane for target '{target}' is missing a selector"))
-        if ci and lane.review_state not in REVIEWED_STATES:
-            errors.append(_error("locators.yaml", f"Vision lane for target '{target}' is not reviewed"))
-    return errors, checked
+    return vision_lane_errors(locator_set, ci, error_factory=_error)
 
 
 def _coverage_entries(compiled: list[CompiledScenario], fixture: Mapping[str, object]) -> list[dict[str, object]]:
-    entries: list[dict[str, object]] = []
-    for item in compiled:
-        scenario_entries = evaluate_coverage(
-            scenario=item.scenario.scenario_id,
-            variantProfile=item.scenario.variantProfile,
-            compiled_steps=item.steps,
-            discovery_results=fixture,
-        )
-        entries.extend(_coverage_entry_json(entry) for entry in scenario_entries)
-    return entries
+    return coverage_entries(compiled, fixture)
 
 
 def _coverage_entry_json(entry: CoverageEntry) -> dict[str, object]:
-    return asdict(entry)
+    return coverage_entry_json(entry)
 
 
 def _load_fixture(path: Path) -> tuple[Mapping[str, object] | None, dict[str, str] | None]:
@@ -862,63 +786,6 @@ def _fixture_sequence(fixture: Mapping[str, object] | None, key: str) -> list[ob
         return []
     value = fixture.get(key, [])
     return list(value) if isinstance(value, list) else []
-
-
-def _discover_live_uia_candidates(
-    *,
-    selector: Mapping[str, object] | None,
-    window_title: str | None,
-    timeout_s: float,
-) -> list[dict[str, object]]:
-    if selector is None:
-        raise ValueError("target selector is required")
-    try:
-        import uiautomation as auto
-    except ImportError as exc:  # pragma: no cover - environment dependency
-        raise RuntimeError("uiautomation is required for live discover-uia") from exc
-
-    process: subprocess.Popen[str] | None = None
-    selector_type = str(selector["type"])
-    selector_value = str(selector["value"])
-    try:
-        if selector_type == "exe":
-            exe_path = Path(selector_value).expanduser().resolve()
-            if not exe_path.is_file():
-                raise FileNotFoundError(f"application executable not found: {exe_path}")
-            process = subprocess.Popen([str(exe_path)], cwd=str(exe_path.parent))
-            window = _wait_for_uia_window(
-                auto=auto,
-                process_id=process.pid,
-                title_pattern=window_title,
-                timeout_s=timeout_s,
-            )
-        elif selector_type == "pid":
-            window = _wait_for_uia_window(
-                auto=auto,
-                process_id=int(selector_value),
-                title_pattern=window_title,
-                timeout_s=timeout_s,
-            )
-        elif selector_type == "process-name":
-            window = _wait_for_uia_window(
-                auto=auto,
-                process_name=selector_value,
-                title_pattern=window_title,
-                timeout_s=timeout_s,
-            )
-        else:
-            raise ValueError("live discover-uia supports --exe, --pid, or --process-name")
-        if window is None:
-            raise RuntimeError("target window was not found")
-        return _walk_uia_candidates(window)
-    finally:
-        if process is not None and process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
 
 
 def _iter_capture_session_samples(
@@ -971,11 +838,16 @@ def _next_capture_decision(
     sample_count: int,
     candidates: Sequence[Mapping[str, object]],
     fingerprint: str,
+    *,
+    ready_confirm: bool = False,
 ) -> dict[str, object]:
     if decisions is not None:
         if sample_count > len(decisions):
             return {"action": "stop"}
         return decisions[sample_count - 1]
+
+    if ready_confirm:
+        return {"action": "save", "pageId": f"capture-{sample_count:03d}"}
 
     print("")
     print(f"New UIA page/state detected: fingerprint={fingerprint} candidates={len(candidates)}")
@@ -1001,6 +873,11 @@ def _next_capture_decision(
     return {"action": raw_action, "pageId": _slug(page_id)}
 
 
+def _wait_for_capture_ready() -> None:
+    if sys.stdin.isatty():
+        input("Press Enter after the UI is ready to capture...")
+
+
 def _fingerprint_candidates(candidates: Sequence[Mapping[str, object]]) -> str:
     stable_parts: list[str] = []
     for candidate in candidates:
@@ -1011,6 +888,10 @@ def _fingerprint_candidates(candidates: Sequence[Mapping[str, object]]) -> str:
             stable_parts.append(f"{automation_id}|{name}|{control_type}")
     digest = hashlib.sha256("\n".join(sorted(stable_parts)).encode("utf-8")).hexdigest()
     return f"sha256:{digest}"
+
+
+def _visual_hash(visual_bytes: bytes) -> str:
+    return f"sha256:{hashlib.sha256(visual_bytes).hexdigest()}"
 
 
 def _capture_page_payload(
@@ -1072,197 +953,6 @@ def _merge_generated_locators(root: Path, candidates: Sequence[Mapping[str, obje
     return _write_yaml_mapping(path, payload)
 
 
-def _wait_for_uia_window(
-    *,
-    auto: object,
-    timeout_s: float,
-    process_id: int | None = None,
-    process_name: str | None = None,
-    title_pattern: str | None = None,
-) -> object | None:
-    import time
-
-    deadline = time.monotonic() + max(0.1, float(timeout_s))
-    while time.monotonic() < deadline:
-        for window in _iter_top_level_uia_windows(auto):
-            if _window_matches(window, process_id=process_id, process_name=process_name, title_pattern=title_pattern):
-                return window
-        time.sleep(0.2)
-    return None
-
-
-def _iter_top_level_uia_windows(auto: object) -> list[object]:
-    root = auto.GetRootControl()
-    children = getattr(root, "GetChildren", None)
-    if not callable(children):
-        return []
-    try:
-        return list(children())
-    except Exception:
-        return []
-
-
-def _window_matches(
-    window: object,
-    *,
-    process_id: int | None,
-    process_name: str | None,
-    title_pattern: str | None,
-) -> bool:
-    try:
-        if process_id is not None and int(getattr(window, "ProcessId", 0) or 0) != int(process_id):
-            return False
-        if process_name:
-            executable = str(getattr(window, "ProcessName", "") or "")
-            if not executable or executable.lower() != process_name.lower():
-                return False
-        title = str(getattr(window, "Name", "") or "")
-    except Exception:
-        return False
-    if not title_pattern:
-        return True
-    try:
-        import re
-
-        return re.search(title_pattern, title, flags=re.IGNORECASE) is not None
-    except re.error:
-        return title_pattern.lower() in title.lower()
-
-
-def _walk_uia_candidates(window: object, *, max_nodes: int = 2000) -> list[dict[str, object]]:
-    candidates: list[dict[str, object]] = []
-    queue: list[tuple[object, str, int]] = [(window, "", 0)]
-    visited = 0
-    captured_at = datetime.now(UTC).isoformat()
-    while queue and visited < max_nodes:
-        control, parent_path, depth = queue.pop(0)
-        visited += 1
-        candidate = _uia_candidate(control, parent_path=parent_path, depth=depth, captured_at=captured_at)
-        candidates.append(candidate)
-        children = getattr(control, "GetChildren", None)
-        if not callable(children):
-            continue
-        try:
-            child_controls = list(children())
-        except Exception:
-            continue
-        child_parent = str(candidate["path"])
-        for child in child_controls:
-            queue.append((child, child_parent, depth + 1))
-    return candidates
-
-
-def _uia_candidate(
-    control: object,
-    *,
-    parent_path: str,
-    depth: int,
-    captured_at: str,
-) -> dict[str, object]:
-    automation_id = _safe_str_attr(control, "AutomationId")
-    name = _safe_str_attr(control, "Name")
-    control_type = _safe_str_attr(control, "ControlTypeName")
-    path = _candidate_path(parent_path=parent_path, automation_id=automation_id, name=name, control_type=control_type, depth=depth)
-    bounds = _safe_bounds(control)
-    return {
-        "target": _candidate_target(automation_id=automation_id, name=name, control_type=control_type, path=path),
-        "automationId": automation_id,
-        "name": name,
-        "role": control_type,
-        "controlType": control_type,
-        "bounds": bounds,
-        "visible": _safe_visible(control, bounds),
-        "enabled": _safe_bool_attr(control, "IsEnabled"),
-        "parentPath": parent_path,
-        "path": path,
-        "depth": depth,
-        "processId": _safe_int_attr(control, "ProcessId"),
-        "windowTitle": _safe_str_attr(control, "Name") if depth == 0 else "",
-        "windowHandle": str(_safe_int_attr(control, "NativeWindowHandle") or ""),
-        "capturedAt": captured_at,
-        "selectors": _candidate_selectors(automation_id=automation_id, name=name, control_type=control_type),
-        "reviewState": ReviewState.GENERATED.value,
-    }
-
-
-def _candidate_path(*, parent_path: str, automation_id: str, name: str, control_type: str, depth: int) -> str:
-    label = automation_id or name or control_type or f"node-{depth}"
-    normalized = _slug(label)[:80] or f"node-{depth}"
-    return f"{parent_path}/{normalized}" if parent_path else normalized
-
-
-def _candidate_target(*, automation_id: str, name: str, control_type: str, path: str) -> str:
-    if automation_id:
-        return _slug(automation_id)
-    if name:
-        return _slug(f"{name}.{control_type or 'control'}")
-    return _slug(path)
-
-
-def _candidate_selectors(*, automation_id: str, name: str, control_type: str) -> dict[str, str]:
-    selectors: dict[str, str] = {}
-    if automation_id:
-        selectors["automationId"] = automation_id
-    if name:
-        selectors["name"] = name
-    if control_type:
-        selectors["controlType"] = control_type
-    return selectors
-
-
-def _slug(value: str) -> str:
-    import re
-
-    normalized = re.sub(r"[^A-Za-z0-9]+", "-", value.strip()).strip("-").lower()
-    return normalized or "unnamed"
-
-
-def _safe_str_attr(control: object, attr: str) -> str:
-    try:
-        return str(getattr(control, attr, "") or "")
-    except Exception:
-        return ""
-
-
-def _safe_int_attr(control: object, attr: str) -> int | None:
-    try:
-        value = getattr(control, attr, None)
-        return None if value is None else int(value)
-    except Exception:
-        return None
-
-
-def _safe_bool_attr(control: object, attr: str) -> bool | None:
-    try:
-        value = getattr(control, attr, None)
-        return None if value is None else bool(value)
-    except Exception:
-        return None
-
-
-def _safe_bounds(control: object) -> dict[str, int]:
-    try:
-        rectangle = getattr(control, "BoundingRectangle", None)
-        if rectangle is None:
-            raise ValueError("missing BoundingRectangle")
-        left = int(rectangle.left)
-        top = int(rectangle.top)
-        right = int(rectangle.right)
-        bottom = int(rectangle.bottom)
-        return {"x": left, "y": top, "width": max(0, right - left), "height": max(0, bottom - top)}
-    except Exception:
-        return {"x": 0, "y": 0, "width": 0, "height": 0}
-
-
-def _safe_visible(control: object, bounds: Mapping[str, int]) -> bool:
-    try:
-        if bool(getattr(control, "IsOffscreen", False)):
-            return False
-    except Exception:
-        pass
-    return int(bounds.get("width", 0)) > 0 and int(bounds.get("height", 0)) > 0
-
-
 def _write_generated_locators(root: Path, candidates: Sequence[Mapping[str, object]]) -> dict[str, str] | None:
     return _merge_generated_locators(root, candidates)
 
@@ -1281,6 +971,26 @@ def _restricted_artifact_errors(artifacts: list[object]) -> list[dict[str, str]]
     errors: list[dict[str, str]] = []
     for index, artifact in enumerate(artifacts):
         errors.extend(_restricted_artifact_errors_at(artifact, f"artifacts[{index}]"))
+    return errors
+
+
+def _artifact_window_binding_errors(
+    artifacts: list[object],
+    window_binding: Mapping[str, object],
+) -> list[dict[str, str]]:
+    active_binding_id = window_binding.get("bindingId")
+    if not isinstance(active_binding_id, str) or not active_binding_id:
+        return []
+    errors: list[dict[str, str]] = []
+    for index, artifact in enumerate(artifacts):
+        if not isinstance(artifact, Mapping):
+            continue
+        path = f"artifacts[{index}]"
+        binding_id = artifact.get("windowBindingId")
+        if binding_id is None:
+            errors.append(_error(path, "target-window artifact is missing windowBindingId"))
+        elif binding_id != active_binding_id:
+            errors.append(_error(path, "target-window artifact windowBindingId mismatch"))
     return errors
 
 
@@ -1331,44 +1041,23 @@ def _discovery_error(path_value: str | None) -> dict[str, str] | None:
 
 
 def _load_json_object(path: Path, label: str) -> tuple[Mapping[str, object], dict[str, str] | None]:
-    if not path.is_file():
-        return {}, _error(str(path), f"{label} file is missing")
-    try:
-        loaded = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        return {}, _error(str(path), f"invalid {label}: {exc}")
-    if not isinstance(loaded, Mapping):
-        return {}, _error(str(path), f"{label} root must be a JSON object")
-    return loaded, None
+    return load_json_object(path, label, error_factory=_error)
 
 
 def _load_yaml_mapping(path: Path, label: str) -> tuple[dict[str, object], dict[str, str] | None]:
-    if not path.is_file():
-        return {}, _error(path.name, f"missing required file: {path.name}")
-    try:
-        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
-        return {}, _error(path.name, f"invalid {label}: {exc}")
-    if not isinstance(loaded, dict):
-        return {}, _error(path.name, f"{label} root must be a mapping")
-    return loaded, None
+    return load_yaml_mapping(path, label, error_factory=_error)
 
 
 def _write_yaml_mapping(path: Path, payload: Mapping[str, object]) -> dict[str, str] | None:
-    try:
-        path.write_text(yaml.safe_dump(dict(payload), sort_keys=False, allow_unicode=False), encoding="utf-8")
-    except OSError as exc:
-        return _error(path.name, f"failed to write file: {exc}")
-    return None
+    return write_yaml_mapping(path, payload, error_factory=_error)
 
 
 def _write_json_file(path: Path, payload: Mapping[str, object]) -> dict[str, str] | None:
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(_json_text(payload), encoding="utf-8")
-    except OSError as exc:
-        return _error(str(path), f"failed to write file: {exc}")
-    return None
+    return write_json_file(path, payload, error_factory=_error, json_text_factory=_json_text)
+
+
+def _write_bytes_file(path: Path, payload: bytes) -> dict[str, str] | None:
+    return write_bytes_file(path, payload, error_factory=_error)
 
 
 def _mark_locator_reviewed(
@@ -1454,10 +1143,7 @@ def _mark_reviewed_argument_errors(target: str | None, lane: str | None) -> list
 
 
 def _read_required(root: Path, relative_path: str) -> tuple[LoadedSource | None, dict[str, str] | None]:
-    path = root / relative_path
-    if not path.is_file():
-        return None, _error(relative_path, f"missing required file: {relative_path}")
-    return _try_read_source(root, path)
+    return read_required(root, relative_path, error_factory=_error)
 
 
 def _selected_scenarios(
@@ -1465,48 +1151,19 @@ def _selected_scenarios(
     scenario: str | None,
     all_scenarios: bool,
 ) -> tuple[list[LoadedSource], list[dict[str, str]]]:
-    if scenario and all_scenarios:
-        return [], [_error("scenario", "choose --scenario or --all, not both")]
-    if scenario:
-        path = Path(scenario)
-        path = path if path.is_absolute() else root / path
-        if not path.is_file():
-            return [], [_error(_relative_name(root, path), "scenario file is missing")]
-        source, error = _try_read_source(root, path)
-        return ([source] if source is not None else []), ([error] if error is not None else [])
-    if not all_scenarios:
-        return [], [_error("scenario", "choose --scenario or --all")]
-    scenario_root = root / "scenarios"
-    paths = sorted(scenario_root.glob("*.yaml")) if scenario_root.is_dir() else []
-    if not paths:
-        return [], [_error("scenarios", "no scenario YAML files found")]
-    sources: list[LoadedSource] = []
-    errors: list[dict[str, str]] = []
-    for path in paths:
-        source, error = _try_read_source(root, path)
-        if source is not None:
-            sources.append(source)
-        if error is not None:
-            errors.append(error)
-    return sources, errors
+    return selected_scenarios(root, scenario, all_scenarios, error_factory=_error)
 
 
 def _read_source(root: Path, path: Path) -> LoadedSource:
-    return LoadedSource(path=path, relative_path=_relative_name(root, path), text=path.read_text(encoding="utf-8"))
+    return read_source(root, path)
 
 
 def _try_read_source(root: Path, path: Path) -> tuple[LoadedSource | None, dict[str, str] | None]:
-    try:
-        return _read_source(root, path), None
-    except (OSError, UnicodeDecodeError) as exc:
-        return None, _error(_relative_name(root, path), f"failed to read file: {exc}")
+    return try_read_source(root, path, error_factory=_error)
 
 
 def _relative_name(root: Path, path: Path) -> str:
-    try:
-        return path.relative_to(root).as_posix()
-    except ValueError:
-        return path.as_posix()
+    return relative_name(root, path)
 
 
 def _expanded_steps(scenario: ScenarioDefinitionV1, flow_set: FlowSet) -> Iterable[object]:
@@ -1536,65 +1193,6 @@ def _has_vision_selector(selectors: Mapping[str, object]) -> bool:
         if normalized in {"region", "regions", "text"} or "template" in normalized:
             return True
     return False
-
-
-def _evidence_files(evidence_root: Path) -> list[Path]:
-    if not evidence_root.is_dir():
-        return []
-    root = evidence_root.resolve()
-    files: list[Path] = []
-    for path in evidence_root.rglob("*"):
-        contained = path.parent.resolve(strict=False) / path.name
-        if not _is_inside(contained, root):
-            continue
-        if path.is_file() or path.is_symlink():
-            files.append(contained)
-    return sorted(files)
-
-
-def _delete_evidence_files(evidence_root: Path, files: list[Path]) -> tuple[list[Path], list[dict[str, str]]]:
-    root = evidence_root.resolve()
-    deleted: list[Path] = []
-    errors: list[dict[str, str]] = []
-    for path in files:
-        contained = path.parent.resolve(strict=False) / path.name
-        if not _is_inside(contained, root):
-            continue
-        try:
-            if contained.is_file() or contained.is_symlink():
-                contained.unlink()
-                deleted.append(contained)
-        except OSError as exc:
-            errors.append(_error(str(contained), f"failed to delete evidence: {exc}"))
-    return deleted, errors
-
-
-def _unsafe_evidence_root_error(evidence_root: Path) -> dict[str, str] | None:
-    if not evidence_root.exists() and not evidence_root.is_symlink():
-        return None
-    is_junction = getattr(evidence_root, "is_junction", lambda: False)
-    if evidence_root.is_symlink() or is_junction():
-        return _error(str(evidence_root), "evidence root is unsafe to traverse")
-    return None
-
-
-def _remove_empty_dirs(evidence_root: Path) -> None:
-    if not evidence_root.is_dir():
-        return
-    for path in sorted(evidence_root.rglob("*"), reverse=True):
-        if path.is_dir():
-            try:
-                path.rmdir()
-            except OSError:
-                pass
-
-
-def _is_inside(path: Path, root: Path) -> bool:
-    try:
-        path.relative_to(root)
-    except ValueError:
-        return False
-    return True
 
 
 def _assess_payload(
@@ -1734,6 +1332,75 @@ def _emit(payload: Mapping[str, object]) -> None:
 
 def _json_text(payload: Mapping[str, object]) -> str:
     return json.dumps(payload, sort_keys=True, indent=2)
+
+
+_discover_live_uia_candidates = discover_live_uia_candidates
+_wait_for_uia_window = wait_for_uia_window
+_iter_top_level_uia_windows = iter_top_level_uia_windows
+_window_matches = window_matches
+_walk_uia_candidates = walk_uia_candidates
+_uia_candidate = uia_candidate
+_candidate_path = candidate_path
+_candidate_target = candidate_target
+_candidate_selectors = candidate_selectors
+_slug = slug
+_safe_str_attr = safe_str_attr
+_safe_int_attr = safe_int_attr
+_safe_bool_attr = safe_bool_attr
+_safe_bounds = safe_bounds
+_safe_visible = safe_visible
+_capture_live_visual_sample = capture_live_visual_sample
+_capture_uia_window_png = capture_uia_window_png
+_capture_uia_window_image = capture_uia_window_image
+_native_window_handle = native_window_handle
+_window_bounds = window_bounds
+_evidence_files = evidence_files
+_delete_evidence_files = lambda evidence_root, files: delete_evidence_files(
+    evidence_root,
+    files,
+    error_factory=_error,
+)
+_unsafe_evidence_root_error = lambda evidence_root: unsafe_evidence_root_error(
+    evidence_root,
+    error_factory=_error,
+)
+_remove_empty_dirs = remove_empty_dirs
+_is_inside = is_inside
+
+
+def _iter_capture_session_visual_samples(
+    *,
+    selector: Mapping[str, object] | None,
+    window_title: str | None,
+    timeout_s: float,
+    interval_s: float,
+    max_captures: int,
+    visual_fixture_dir: str | None = None,
+) -> Iterable[bytes]:
+    import time
+
+    if visual_fixture_dir is not None:
+        yield from iter_capture_session_visual_samples(
+            selector=selector,
+            window_title=window_title,
+            timeout_s=timeout_s,
+            interval_s=interval_s,
+            max_captures=max_captures,
+            visual_fixture_dir=visual_fixture_dir,
+        )
+        return
+
+    capture_count = 0
+    while max_captures <= 0 or capture_count < max_captures:
+        capture_count += 1
+        yield _capture_live_visual_sample(
+            selector=selector,
+            window_title=window_title,
+            timeout_s=timeout_s,
+        )
+        if max_captures > 0 and capture_count >= max_captures:
+            break
+        time.sleep(max(0.1, float(interval_s)))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,26 @@
+{
+  "businessDomains": [
+    {
+      "businessDomain": "primary",
+      "tokens": [
+        "main",
+        "content"
+      ]
+    }
+  ],
+  "uiaCandidates": [
+    {
+      "target": "main-content",
+      "automationId": "main.content",
+      "name": "Main Content",
+      "controlType": "PaneControl"
+    }
+  ],
+  "visionCandidates": [
+    {
+      "region": "main",
+      "text": "Main Content",
+      "confidence": 0.91
+    }
+  ]
+}

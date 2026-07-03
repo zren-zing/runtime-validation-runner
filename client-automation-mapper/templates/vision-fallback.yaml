@@ -1,0 +1,6 @@
+vision:
+  target: main-content
+  selectors:
+    text: Main Content
+    region: main
+  reviewState: generated
