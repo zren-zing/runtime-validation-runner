@@ -46,8 +46,8 @@ from scripts.client_automation_contracts import (
 )
 
 
-def test_exactly_uia_and_vision_drivers_are_declared() -> None:
-    assert declared_driver_names() == ("uia", "vision")
+def test_declared_drivers_include_reviewed_pointer_fallback() -> None:
+    assert declared_driver_names() == ("uia", "vision", "pointer")
 
 
 @pytest.mark.parametrize("action", ["click", "fill", "invoke", "drag", "type"])
@@ -66,6 +66,14 @@ def test_right_click_and_double_click_are_uia_actions() -> None:
 def test_vision_cannot_perform_physical_input_actions() -> None:
     assert not driver_supports_action("vision", "right_click")
     assert not driver_supports_action("vision", "double_click")
+
+
+def test_pointer_supports_reviewed_physical_fallback_actions() -> None:
+    for action in ("click", "fill", "type", "drag", "right_click", "double_click"):
+        assert driver_supports_action("pointer", action)
+
+    for action in ("wait", "assert", "read", "screenshot"):
+        assert not driver_supports_action("pointer", action)
 
 
 def test_parse_right_click_and_double_click_steps() -> None:
@@ -157,6 +165,14 @@ def test_flow_step_definition_accepts_visual_proof_fallback_via_vision() -> None
 
     assert step.via == "uia"
     assert step.fallbackVia == "vision"
+
+
+def test_flow_step_definition_accepts_pointer_fallback_but_rejects_pointer_primary() -> None:
+    step = FlowStepDefinition(stepId="press", action="click", target="submit-button", fallbackVia="pointer")
+
+    assert step.fallbackVia == "pointer"
+    with pytest.raises(ValueError, match="fallback-only"):
+        FlowStepDefinition(stepId="press", action="click", target="submit-button", via="pointer")
 
 
 def test_window_binding_identity_includes_freshness_fields() -> None:
@@ -765,6 +781,34 @@ def test_dry_run_compile_rejects_unreviewed_vision_fallback() -> None:
         )
 
 
+def test_dry_run_compile_allows_reviewed_pointer_fallback_for_mutating_actions() -> None:
+    compiled = compile_dry_run(
+        scenario=load_scenario_yaml(_scenario_yaml(steps="- stepId: press\n  action: click\n  target: submit-button\n  fallbackVia: pointer\n")),
+        flow_set=load_flow_set_yaml(_flow_yaml()),
+        locator_set=load_locator_set_yaml(_locator_yaml(include_pointer=True)),
+    )
+
+    assert compiled[0].fallbackVia == "pointer"
+
+
+def test_dry_run_compile_rejects_pointer_fallback_without_reviewed_vision_lane() -> None:
+    with pytest.raises(ValueError, match="requires reviewed vision lane"):
+        compile_dry_run(
+            scenario=load_scenario_yaml(_scenario_yaml(steps="- stepId: press\n  action: click\n  target: submit-button\n  fallbackVia: pointer\n")),
+            flow_set=load_flow_set_yaml(_flow_yaml()),
+            locator_set=load_locator_set_yaml(_locator_yaml(vision_review_state="generated", include_pointer=True)),
+        )
+
+
+def test_dry_run_compile_rejects_pointer_fallback_without_reviewed_pointer_lane() -> None:
+    with pytest.raises(ValueError, match="requires reviewed pointer lane"):
+        compile_dry_run(
+            scenario=load_scenario_yaml(_scenario_yaml(steps="- stepId: press\n  action: click\n  target: submit-button\n  fallbackVia: pointer\n")),
+            flow_set=load_flow_set_yaml(_flow_yaml()),
+            locator_set=load_locator_set_yaml(_locator_yaml(include_pointer=True, pointer_review_state="generated")),
+        )
+
+
 def test_source_hashing_is_deterministic_and_content_sensitive() -> None:
     first = compute_source_hashes({"scenario.yaml": "a", "flows.yaml": "b"})
     second = compute_source_hashes({"flows.yaml": "b", "scenario.yaml": "a"})
@@ -810,7 +854,23 @@ def _window_binding(
     )
 
 
-def _locator_yaml(*, vision_review_state: str = "reviewed") -> str:
+def _locator_yaml(
+    *,
+    vision_review_state: str = "reviewed",
+    include_pointer: bool = False,
+    pointer_review_state: str = "reviewed",
+) -> str:
+    pointer_lane = (
+        f"""
+    pointer:
+      target: submit-button
+      selectors:
+        point: center
+      reviewState: {pointer_review_state}
+"""
+        if include_pointer
+        else ""
+    )
     return f"""
 apiVersion: client-automation-contracts.v1
 kind: LocatorSet
@@ -828,6 +888,7 @@ locators:
       selectors:
         text: Submit
       reviewState: {vision_review_state}
+{pointer_lane}
 """
 
 

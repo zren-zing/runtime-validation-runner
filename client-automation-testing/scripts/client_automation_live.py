@@ -13,6 +13,7 @@ from scripts.client_automation_feedback import feedback_event
 
 
 EXTERNAL_INPUT_FALLBACK_ACTIONS = frozenset({"click", "fill", "invoke", "drag", "type", "right_click", "double_click"})
+POINTER_FALLBACK_ACTIONS = frozenset({"click", "fill", "type", "drag", "right_click", "double_click"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +26,11 @@ class LiveRunConfig:
 
 
 class LiveStepDriver(Protocol):
+    def perform(self, step: CompiledStep) -> Mapping[str, object]:
+        ...
+
+
+class PointerFallbackDriver(Protocol):
     def perform(self, step: CompiledStep) -> Mapping[str, object]:
         ...
 
@@ -136,6 +142,7 @@ def execute_live_steps(
     scenario_id: str,
     steps: Sequence[CompiledStep],
     driver: LiveStepDriver,
+    pointer_driver: PointerFallbackDriver | None = None,
     config: LiveRunConfig | None = None,
     source_hashes: Mapping[str, str] | None = None,
     environment: str = "live",
@@ -146,7 +153,9 @@ def execute_live_steps(
     step_results: list[dict[str, object]] = []
     coverage_gaps: list[dict[str, object]] = []
     feedback_events: list[dict[str, object]] = []
+    fallbacks: list[dict[str, object]] = []
     failure_status: str | None = None
+    used_pointer_fallback = False
     physical_input: dict[str, object] = {"used": False}
 
     for index, step in enumerate(steps, start=1):
@@ -165,6 +174,61 @@ def execute_live_steps(
             step.action in EXTERNAL_INPUT_FALLBACK_ACTIONS
             and str(driver_result.get("feedbackStatus", "")) == "physical-input-required"
         ):
+            pointer_fallback_result = _try_pointer_fallback(
+                step=step,
+                uia_result=driver_result,
+                pointer_driver=pointer_driver,
+                config=live_config,
+            )
+            if pointer_fallback_result is not None:
+                if pointer_fallback_result["passed"]:
+                    used_pointer_fallback = True
+                    coverage_gaps.append(_uia_action_required_gap(scenario_id, step))
+                    fallbacks.append(_pointer_fallback_entry(step))
+                    fallback_driver_result = {
+                        "status": "passed-with-pointer-fallback",
+                        "uiaResult": dict(driver_result),
+                        "pointerResult": pointer_fallback_result["pointerResult"],
+                    }
+                    wait_result = _wait_for_next_step_after_success(
+                        driver=driver,
+                        current_step=step,
+                        next_step=next_step,
+                        config=live_config,
+                    )
+                    if wait_result is not None:
+                        fallback_driver_result["postActionWait"] = wait_result
+                    step_results.append(
+                        _step_result(
+                            step,
+                            "passed-with-pointer-fallback",
+                            fallback_driver_result,
+                        )
+                    )
+                    continue
+
+                failure_status = "failed-pointer-fallback"
+                failure_result = {
+                    "status": "failed-pointer-fallback",
+                    "reason": pointer_fallback_result["reason"],
+                    "feedbackStatus": "pointer-fallback-missing",
+                    "requestedMapperAction": "capture-state",
+                    "uiaResult": dict(driver_result),
+                    "pointerResult": pointer_fallback_result["pointerResult"],
+                }
+                coverage_gaps.append(_coverage_gap(scenario_id, step, failure_result))
+                feedback_events.append(
+                    _feedback_event(
+                        event_index=index,
+                        scenario_id=scenario_id,
+                        run_id=run_id,
+                        step=step,
+                        driver_result=failure_result,
+                    )
+                )
+                step_results.append(_step_result(step, "failed-pointer-fallback", failure_result))
+                break
+
             physical_input = _physical_input_metadata(step, live_config)
         step_status = str(driver_result.get("status", "passed"))
         step_result = _step_result(step, step_status, driver_result)
@@ -195,9 +259,9 @@ def execute_live_steps(
         step_results.append(step_result)
 
     if failure_status is None:
-        status = "passed"
+        status = "passed-with-pointer-fallback" if used_pointer_fallback else "passed"
         execution_status = "passed"
-        automation_health = "healthy"
+        automation_health = "known-fallback" if used_pointer_fallback else "healthy"
         ci_verdict = "pass"
     else:
         status = failure_status
@@ -218,7 +282,7 @@ def execute_live_steps(
         "environment": environment,
         "windowBindingId": live_config.window_binding_id,
         "steps": step_results,
-        "fallbacks": [],
+        "fallbacks": fallbacks,
         "coverageGaps": coverage_gaps,
         "feedbackEvents": feedback_events,
         "artifacts": [],
@@ -229,6 +293,94 @@ def execute_live_steps(
             "requirePhysicalInputApproval": live_config.require_physical_input_approval,
         },
         "redaction": {"enabled": True, "ruleset": API_VERSION},
+    }
+
+
+def _try_pointer_fallback(
+    *,
+    step: CompiledStep,
+    uia_result: Mapping[str, object],
+    pointer_driver: PointerFallbackDriver | None,
+    config: LiveRunConfig,
+) -> dict[str, object] | None:
+    if pointer_driver is None:
+        return None
+    if str(uia_result.get("feedbackStatus", "")) != "physical-input-required":
+        return None
+    if step.fallbackVia != "pointer" or step.action not in POINTER_FALLBACK_ACTIONS:
+        return None
+
+    try:
+        pointer_result = dict(pointer_driver.perform(step))
+    except Exception as exc:
+        return {
+            "passed": False,
+            "reason": f"pointer fallback driver failed: {exc}",
+            "pointerResult": {"status": "failed", "reason": str(exc)},
+        }
+    gate_failures = _pointer_gate_failures(pointer_result, config)
+    if gate_failures:
+        return {
+            "passed": False,
+            "reason": "pointer fallback failed reviewed gates: " + ", ".join(gate_failures),
+            "pointerResult": pointer_result,
+        }
+    return {
+        "passed": True,
+        "reason": "uia-action-required",
+        "pointerResult": pointer_result,
+    }
+
+
+def _pointer_gate_failures(
+    pointer_result: Mapping[str, object],
+    config: LiveRunConfig,
+) -> list[str]:
+    failures: list[str] = []
+
+    if str(pointer_result.get("status", "")).lower() not in {"pass", "passed"}:
+        failures.append("status")
+    if pointer_result.get("uniqueMatch") is not True:
+        failures.append("uniqueMatch")
+    if not _is_minimum_confidence(pointer_result.get("confidence"), minimum=0.9):
+        failures.append("confidence")
+    if pointer_result.get("preActionRecapture") not in {"pass", True}:
+        failures.append("preActionRecapture")
+    if pointer_result.get("postcondition") not in {"pass", True}:
+        failures.append("postcondition")
+    if "windowBindingId" in pointer_result and pointer_result.get("windowBindingId") != config.window_binding_id:
+        failures.append("windowBindingId")
+
+    return failures
+
+
+def _is_minimum_confidence(value: object, *, minimum: float) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return float(value) >= minimum
+
+
+def _pointer_fallback_entry(step: CompiledStep) -> dict[str, object]:
+    return {
+        "stepId": step.stepId,
+        "from": step.via,
+        "to": "pointer",
+        "reason": "uia-action-required",
+    }
+
+
+def _uia_action_required_gap(
+    scenario_id: str,
+    step: CompiledStep,
+) -> dict[str, object]:
+    return {
+        "scenarioId": scenario_id,
+        "stepId": step.stepId,
+        "action": step.action,
+        "target": step.target,
+        "driver": step.via,
+        "fallbackDriver": step.fallbackVia,
+        "reason": "uia-action-required",
     }
 
 
@@ -522,7 +674,9 @@ def _step_result(
         "target": step.target,
         "via": step.via,
         "fallbackVia": step.fallbackVia,
-        "status": status if status in {"passed", "skipped"} else "failed-coverage",
+        "status": status
+        if status in {"passed", "skipped", "passed-with-pointer-fallback", "failed-pointer-fallback"}
+        else "failed-coverage",
         "driverResult": dict(driver_result),
     }
 

@@ -166,6 +166,46 @@ class FakeLiveDriver:
         return {"status": "passed"}
 
 
+class PhysicalInputRequiredDriver:
+    def __init__(self) -> None:
+        self.actions: list[tuple[str, str | None]] = []
+        self.waited_for: list[str | None] = []
+
+    def perform(self, step: object) -> Mapping[str, object]:
+        self.actions.append((getattr(step, "action"), getattr(step, "target")))
+        return {
+            "status": "failed",
+            "reason": "UIA/window-message action was unavailable",
+            "feedbackStatus": "physical-input-required",
+            "requestedMapperAction": "capture-state",
+        }
+
+    def wait_for_step_target(
+        self,
+        step: object,
+        *,
+        timeout_s: float = 2.0,
+        interval_s: float = 0.1,
+    ) -> Mapping[str, object]:
+        self.waited_for.append(getattr(step, "target"))
+        return {"status": "passed"}
+
+
+class ReviewedPointerDriver:
+    def __init__(self, result: Mapping[str, object]) -> None:
+        self.result = result
+        self.actions: list[tuple[str, str | None]] = []
+
+    def perform(self, step: object) -> Mapping[str, object]:
+        self.actions.append((getattr(step, "action"), getattr(step, "target")))
+        return self.result
+
+
+class RaisingPointerDriver:
+    def perform(self, step: object) -> Mapping[str, object]:
+        raise RuntimeError("pointer recapture failed")
+
+
 class WaitingLiveDriver(FakeLiveDriver):
     def __init__(self) -> None:
         super().__init__(missing_targets={"delayed-button"})
@@ -495,16 +535,7 @@ def test_execute_live_steps_keeps_click_physical_input_unused() -> None:
 
 
 def test_execute_live_steps_records_physical_input_only_after_driver_requires_it() -> None:
-    class PhysicalFallbackDriver:
-        def perform(self, step: object) -> Mapping[str, object]:
-            return {
-                "status": "failed",
-                "reason": "window-message drag was unavailable",
-                "feedbackStatus": "physical-input-required",
-                "requestedMapperAction": "capture-state",
-            }
-
-    driver = PhysicalFallbackDriver()
+    driver = PhysicalInputRequiredDriver()
 
     payload = execute_live_steps(
         scenario_id="open-device-menu",
@@ -525,6 +556,171 @@ def test_execute_live_steps_records_physical_input_only_after_driver_requires_it
     assert payload["physicalInput"]["userApprovalObtained"] is False
     assert payload["status"] == "failed-coverage"
     assert payload["feedbackEvents"][0]["status"] == "physical-input-required"
+
+
+def test_execute_live_steps_uses_reviewed_pointer_fallback_when_uia_requires_physical_input() -> None:
+    driver = PhysicalInputRequiredDriver()
+    pointer_driver = ReviewedPointerDriver(
+        {
+            "status": "pass",
+            "uniqueMatch": True,
+            "confidence": 0.94,
+            "preActionRecapture": "pass",
+            "postcondition": "pass",
+            "windowBindingId": "binding-001",
+        }
+    )
+
+    payload = execute_live_steps(
+        scenario_id="open-device-menu",
+        environment="live",
+        steps=(
+            _compiled_step(
+                step_id="open-menu",
+                action="double_click",
+                target="device-node",
+                fallback_via="pointer",
+            ),
+        ),
+        driver=driver,
+        pointer_driver=pointer_driver,
+        config=LiveRunConfig(window_binding_id="binding-001"),
+    )
+
+    assert payload["status"] == "passed-with-pointer-fallback"
+    assert payload["executionStatus"] == "passed"
+    assert payload["automationHealth"] == "known-fallback"
+    assert payload["ciVerdict"] == "pass"
+    assert payload["physicalInput"] == {"used": False}
+    assert payload["steps"][0]["status"] == "passed-with-pointer-fallback"
+    assert payload["steps"][0]["driverResult"]["pointerResult"]["confidence"] == 0.94
+    assert payload["fallbacks"] == [
+        {
+            "stepId": "open-menu",
+            "from": "uia",
+            "to": "pointer",
+            "reason": "uia-action-required",
+        }
+    ]
+    assert payload["coverageGaps"] == [
+        {
+            "scenarioId": "open-device-menu",
+            "stepId": "open-menu",
+            "action": "double_click",
+            "target": "device-node",
+            "driver": "uia",
+            "fallbackDriver": "pointer",
+            "reason": "uia-action-required",
+        }
+    ]
+    assert payload["feedbackEvents"] == []
+    assert driver.actions == [("double_click", "device-node")]
+    assert pointer_driver.actions == [("double_click", "device-node")]
+
+
+def test_execute_live_steps_waits_for_next_target_after_pointer_fallback() -> None:
+    driver = PhysicalInputRequiredDriver()
+    pointer_driver = ReviewedPointerDriver(
+        {
+            "status": "pass",
+            "uniqueMatch": True,
+            "confidence": 0.94,
+            "preActionRecapture": "pass",
+            "postcondition": "pass",
+        }
+    )
+
+    payload = execute_live_steps(
+        scenario_id="open-device-menu",
+        environment="live",
+        steps=(
+            _compiled_step(
+                step_id="open-menu",
+                action="double_click",
+                target="device-node",
+                fallback_via="pointer",
+            ),
+            _compiled_step(step_id="press-ready", action="click", target="ready-button"),
+        ),
+        driver=driver,
+        pointer_driver=pointer_driver,
+        config=LiveRunConfig(window_binding_id="binding-001"),
+    )
+
+    assert payload["steps"][0]["driverResult"]["postActionWait"] == {
+        "target": "ready-button",
+        "status": "passed",
+    }
+    assert driver.waited_for == ["ready-button"]
+
+
+def test_execute_live_steps_fails_closed_when_pointer_fallback_is_not_uniquely_reviewed() -> None:
+    driver = PhysicalInputRequiredDriver()
+    pointer_driver = ReviewedPointerDriver(
+        {
+            "status": "pass",
+            "uniqueMatch": False,
+            "confidence": 0.97,
+            "preActionRecapture": "pass",
+            "postcondition": "pass",
+            "windowBindingId": "binding-001",
+        }
+    )
+
+    payload = execute_live_steps(
+        scenario_id="open-device-menu",
+        environment="live",
+        steps=(
+            _compiled_step(
+                step_id="open-menu",
+                action="double_click",
+                target="device-node",
+                fallback_via="pointer",
+            ),
+        ),
+        driver=driver,
+        pointer_driver=pointer_driver,
+        config=LiveRunConfig(window_binding_id="binding-001"),
+    )
+
+    assert payload["status"] == "failed-pointer-fallback"
+    assert payload["executionStatus"] == "failed"
+    assert payload["automationHealth"] == "blocked"
+    assert payload["ciVerdict"] == "fail"
+    assert payload["physicalInput"] == {"used": False}
+    assert payload["steps"][0]["status"] == "failed-pointer-fallback"
+    assert payload["coverageGaps"][0]["reason"] == "pointer-fallback-missing"
+    assert payload["feedbackEvents"][0]["status"] == "pointer-fallback-missing"
+    assert "uniqueMatch" in payload["feedbackEvents"][0]["reason"]
+    assert driver.actions == [("double_click", "device-node")]
+    assert pointer_driver.actions == [("double_click", "device-node")]
+
+
+def test_execute_live_steps_fails_closed_when_pointer_driver_errors() -> None:
+    driver = PhysicalInputRequiredDriver()
+
+    payload = execute_live_steps(
+        scenario_id="open-device-menu",
+        environment="live",
+        steps=(
+            _compiled_step(
+                step_id="open-menu",
+                action="double_click",
+                target="device-node",
+                fallback_via="pointer",
+            ),
+        ),
+        driver=driver,
+        pointer_driver=RaisingPointerDriver(),
+        config=LiveRunConfig(window_binding_id="binding-001"),
+    )
+
+    assert payload["status"] == "failed-pointer-fallback"
+    assert payload["steps"][0]["status"] == "failed-pointer-fallback"
+    assert payload["coverageGaps"][0]["reason"] == "pointer-fallback-missing"
+    assert payload["feedbackEvents"][0]["status"] == "pointer-fallback-missing"
+    assert "pointer recapture failed" in payload["feedbackEvents"][0]["reason"]
+    assert payload["physicalInput"] == {"used": False}
 
 
 def test_uia_live_driver_matches_automation_id_and_clicks() -> None:

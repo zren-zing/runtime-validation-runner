@@ -14,10 +14,15 @@ Use this checklist before `run --live`.
 
 - UIA is the primary path for every interactive step.
 - Any declared vision fallback is reviewed and scoped.
-- Physical input is not required; if it is required, stop and repair the map or
-  UIA exposure before proceeding.
+- Any declared pointer fallback is reviewed, backed by reviewed vision
+  recognition, scoped to the target window, and limited to supported input
+  actions.
+- Physical input is not required outside reviewed pointer fallback; if it is
+  required, stop and repair the map or UIA exposure before proceeding.
 - No step depends on full-desktop capture.
 - No step assumes hidden endpoints, source inspection, or bridge hooks.
+- UIA remediation requirements are recorded for every step that still needs
+  pointer fallback.
 
 ## Expected Outputs
 

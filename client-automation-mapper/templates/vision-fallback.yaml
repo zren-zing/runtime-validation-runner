@@ -1,6 +1,40 @@
+uia:
+  automation_id: records.create.button
+  role: button
+  reviewState: missing
+
 vision:
-  target: main-content
+  target: records.create.button
   selectors:
-    text: Main Content
-    region: main
+    text: Create
+    region: top-toolbar
+  minConfidence: 0.94
   reviewState: generated
+
+pointer:
+  operation: click
+  source: vision
+  reviewState: generated
+  preconditions:
+    requireReviewedVision: true
+    requireTargetWindowBinding: true
+    requireUniqueMatch: true
+    recaptureBeforeAction: true
+    failClosed: true
+  postconditions:
+    target: records.create.form
+    assertion: visible
+    failClosed: true
+
+uiaRemediation:
+  target: records.create.button
+  action: click
+  required:
+    AutomationId: records.create.button
+    ControlType: Button
+    Name: Create
+    enabled: true
+    visible: true
+    bounds: non-empty target-window bounds
+    patterns:
+      - InvokePattern

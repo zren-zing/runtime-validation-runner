@@ -37,11 +37,12 @@ helps consumers generate, validate, and maintain the automation maps consumed
 by the testing skill.
 
 The main framework remains multi-driver in shape: scenarios compile into a
-typed execution IR, and drivers declare capabilities. The supported driver set
-is deliberately limited to:
+typed execution IR, and drivers declare capabilities. The supported driver
+lanes are deliberately limited to:
 
 - `uia`: primary driver.
-- `vision`: explicit fallback driver.
+- `vision`: reviewed recognition and visible-proof driver.
+- `pointer`: reviewed OS-input fallback driver.
 
 No other automation channel is part of this strategy.
 
@@ -56,11 +57,11 @@ Responsibilities:
 - Load consumer-owned automation maps.
 - Execute scenarios and flows.
 - Compile scenario + flow + locator maps into typed execution IR.
-- Route UI actions to `uia` and visual waits/assertions to reviewed `vision`
-  fallback.
+- Route UI actions to `uia`, visual waits/assertions to reviewed `vision`,
+  and reviewed pointer fallback only when strict preconditions are met.
 - Capture target-window screenshots, result JSON, diagnostics, and redacted
   evidence.
-- Report UIA coverage gaps and vision fallback usage.
+- Report UIA coverage gaps, fallback usage, and UIA remediation requirements.
 - Keep scenario contracts stable when locator implementations change.
 
 It must not contain application-specific business flows, locator names, UI
@@ -78,8 +79,11 @@ Responsibilities:
 - Generate candidate `locators.yaml` entries.
 - Validate authored `locators.yaml`, `flows.yaml`, and `scenarios/*.yaml`.
 - Assess whether UIA can cover authored flows and scenarios.
-- Validate whether vision fallback is reviewed, scoped, and evidence-safe.
+- Validate whether vision and pointer fallback are reviewed, scoped, and
+  evidence-safe.
 - Explain missing, ambiguous, weak, or fallback-needed locators.
+- Produce UIA remediation requirements so consumers can choose to improve UIA
+  instead of relying on fallback.
 - Keep generated maps editable, reviewable, and version-controlled by the
   consuming application.
 
@@ -119,7 +123,6 @@ metadata:
   owner: <owner-team>
 defaults:
   via: uia
-  fallbackVia: vision
 
 steps:
   - action: run_flow
@@ -130,6 +133,7 @@ steps:
 assertions:
   - type: text_visible
     target: records.created.label
+    fallbackVia: vision
 ```
 
 The flow defines how the operation is performed:
@@ -148,9 +152,11 @@ flows:
     steps:
       - action: click
         target: records.create.button
+        fallbackVia: pointer
       - action: fill
         target: records.name.input
         value: ${name}
+        fallbackVia: pointer
       - action: click
         target: records.submit.button
       - action: wait_visible
@@ -173,6 +179,28 @@ locators:
     vision:
       text: Create
       region: top-toolbar
+      minConfidence: 0.94
+    pointer:
+      operation: click
+      source: vision
+      reviewState: generated
+      preconditions:
+        requireReviewedVision: true
+        requireUniqueMatch: true
+        recaptureBeforeAction: true
+      postconditions:
+        target: records.name.input
+        assertion: visible
+    uiaRemediation:
+      required:
+        AutomationId: records.create.button
+        ControlType: Button
+        Name: Create
+        enabled: true
+        visible: true
+        bounds: non-empty target-window bounds
+        patterns:
+          - InvokePattern
 
   records.name.input:
     uia:
@@ -181,6 +209,29 @@ locators:
     vision:
       near_text: Name
       region: records.form
+      minConfidence: 0.94
+    pointer:
+      operation: fill
+      source: vision
+      reviewState: generated
+      preconditions:
+        requireReviewedVision: true
+        requireUniqueMatch: true
+        recaptureBeforeAction: true
+      postconditions:
+        target: records.name.input
+        assertion: value_equals
+    uiaRemediation:
+      required:
+        AutomationId: records.name.input
+        ControlType: Edit
+        Name: Name
+        enabled: true
+        visible: true
+        bounds: non-empty target-window bounds
+        patterns:
+          - ValuePattern
+          - TextPattern
 ```
 
 This keeps business scenarios stable. UI changes should usually require updates
@@ -188,7 +239,10 @@ to flows or locators, not every scenario.
 
 ## Driver Strategy
 
-The testing skill supports two driver lanes.
+The testing skill supports three driver lanes: `uia`, `vision`, and `pointer`.
+UIA remains primary. Fallback lanes do not promise perfect correctness when UIA
+is absent; they are reviewed, evidence-backed ways to keep specific targets
+operable while the UIA gap remains visible.
 
 ### UIA Primary Lane
 
@@ -198,22 +252,44 @@ properties.
 UIA is preferred because it can provide stable control identity, roles,
 visibility, enabled state, values, and text where those properties are exposed.
 
-### Vision Fallback Workflow
+### Vision Recognition And Proof Lane
 
 Use `vision` when UIA cannot provide enough coverage for a reviewed target or
 assertion.
 
-Vision fallback is allowed only when:
+Vision is allowed only when:
 
 - UIA coverage assessment reports a gap.
 - The target has a reviewed vision locator.
 - The visual locator is scoped to the target window and a stable region.
-- The step is a visual wait or assertion. Interactive actions such as click,
-  fill, invoke, and drag still require UIA.
+- The visual match is unique within the scoped region.
+- The match meets the configured minimum confidence.
 - The fallback records evidence and does not hide the UIA gap.
 
-Vision fallback is not a silent runtime guess. It is a reviewed map entry and a
-visible result state.
+Vision is recognition and proof. It may support visual waits, assertions, and
+pointer targeting, but it is not by itself an OS-input action lane.
+
+### Pointer Fallback Workflow
+
+Use `pointer` only when UIA is absent for a reviewed target/action and reviewed
+vision recognition can identify a unique target-window match. Pointer fallback
+uses OS input to operate the UI at the recognized point; it is never silent and
+must be visible in validation, CI, result JSON, and evidence.
+
+Pointer fallback is allowed only when all of these are true:
+
+- UIA coverage assessment reports the target/action gap.
+- The target has reviewed or `ci-approved` fallback metadata.
+- The target window binding is present and matches the current capture.
+- Reviewed vision recognition finds exactly one scoped match.
+- The match meets the configured minimum confidence.
+- The runner recaptures immediately before the pointer action.
+- The postcondition is verified after the action.
+- Failure at any precondition or postcondition fails closed.
+
+Pointer fallback must not operate against the full desktop, an active screen, an
+unbound window, multiple candidate matches, stale evidence, or an unreviewed
+generated locator.
 
 ## UIA Coverage And Fallback
 
@@ -225,20 +301,34 @@ If UIA coverage is sufficient, the testing skill executes through UIA.
 If UIA coverage is incomplete, the system must do one of two things:
 
 1. Improve UIA exposure and keep the step in the UIA lane.
-2. Add reviewed vision fallback for visual waits/assertions and record the
-   fallback in results.
+2. Add reviewed `vision` recognition and, only where needed, reviewed `pointer`
+   operation fallback and record the fallback in results.
 
-If an interactive action cannot be performed through UIA, the scenario is
-blocked until UIA exposure or the authored flow is fixed. Vision does not
-provide click/fill/drag fallback in this strategy.
+If an interactive action cannot be performed through UIA and the strict pointer
+fallback contract is not satisfied, the scenario is blocked until UIA exposure
+or the authored flow is fixed.
 
 The system must not delete, quarantine, or silently skip a scenario only because
 UIA exposure is missing.
+
+The mapper also produces a UIA remediation report for every target/action that
+needs fallback. The report must list the UIA contract required to remove the
+fallback:
+
+- `AutomationId`
+- `ControlType`
+- `Name`
+- Enabled state
+- Visible state
+- Non-empty target-window bounds
+- Required patterns such as `InvokePattern`, `ValuePattern`, `TextPattern`,
+  `SelectionItem`, `ExpandCollapse`, `Grid`, and `Table` where applicable
 
 Coverage states include:
 
 - `covered`
 - `covered-by-vision-fallback`
+- `covered-by-pointer-fallback`
 - `locator-missing`
 - `uia-not-exposed`
 - `uia-ambiguous`
@@ -246,6 +336,8 @@ Coverage states include:
 - `assertion-unobservable`
 - `weak-coverage`
 - `vision-fallback-missing`
+- `pointer-fallback-missing`
+- `uia-remediation-required`
 
 ## Mapper Workflow
 
@@ -292,7 +384,10 @@ Benefits:
 - The testing engine remains reusable.
 - Consumer differences stay in consumer-owned maps.
 - UIA is the primary automation lane.
-- Vision provides reviewed fallback when UIA exposure is insufficient.
+- Vision provides reviewed recognition and proof when UIA exposure is
+  insufficient.
+- Pointer provides a reviewed, fail-closed OS-input fallback only when scoped
+  vision recognition and postcondition verification make the action reviewable.
 - Generated locator and fallback drafts become reviewable YAML instead of
   hidden runtime guesses.
 - Coverage gaps are visible in validation, CI, result JSON, and evidence.

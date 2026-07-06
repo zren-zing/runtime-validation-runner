@@ -1123,6 +1123,128 @@ def test_run_interactive_coverage_gap_with_vision_fact_still_requires_uia(tmp_pa
     assert payload["fallbacks"] == []
 
 
+def test_run_interactive_coverage_gap_with_pointer_fact_succeeds_with_reviewed_fallback(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    _add_reviewed_pointer_submit_locator(root)
+    _write(
+        root / "flows.yaml",
+        _flows_yaml(
+            steps="""
+- stepId: press
+  action: click
+  target: submit-button
+  fallbackVia: pointer
+"""
+        ),
+    )
+
+    exit_code = main(
+        [
+            "run",
+            "--automation-root",
+            str(root),
+            "--scenario",
+            str(root / "scenarios" / "login.yaml"),
+            "--environment",
+            "local",
+            "--fixture",
+            json.dumps(
+                {
+                    "steps": {
+                        "press": {
+                            "uia": "interactive-gap",
+                            "pointer": {
+                                "status": "pass",
+                                "uniqueMatch": True,
+                                "confidence": 0.95,
+                                "preActionRecapture": "pass",
+                                "postcondition": "pass",
+                            },
+                        }
+                    }
+                }
+            ),
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "passed-with-pointer-fallback"
+    assert payload["executionStatus"] == "passed"
+    assert payload["automationHealth"] == "known-fallback"
+    assert payload["ciVerdict"] == "pass"
+    assert payload["steps"][1]["status"] == "passed-with-pointer-fallback"
+    assert payload["steps"][1]["pointerStatus"] == "pass"
+    assert payload["fallbacks"] == [
+        {
+            "scenarioId": "login",
+            "stepId": "press",
+            "action": "click",
+            "from": "uia",
+            "to": "pointer",
+            "uiaStatus": "interactive-gap",
+            "pointerStatus": "pass",
+            "reason": "uia-action-required",
+        }
+    ]
+    assert payload["coverageGaps"][0]["reason"] == "uia-action-required"
+
+
+def test_run_pointer_fallback_fails_closed_when_match_is_not_unique(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path)
+    _add_reviewed_pointer_submit_locator(root)
+    _write(
+        root / "flows.yaml",
+        _flows_yaml(
+            steps="""
+- stepId: press
+  action: click
+  target: submit-button
+  fallbackVia: pointer
+"""
+        ),
+    )
+
+    exit_code = main(
+        [
+            "run",
+            "--automation-root",
+            str(root),
+            "--scenario",
+            str(root / "scenarios" / "login.yaml"),
+            "--environment",
+            "local",
+            "--fixture",
+            json.dumps(
+                {
+                    "steps": {
+                        "press": {
+                            "uia": "interactive-gap",
+                            "pointer": {
+                                "status": "pass",
+                                "uniqueMatch": False,
+                                "confidence": 0.95,
+                                "preActionRecapture": "pass",
+                                "postcondition": "pass",
+                            },
+                        }
+                    }
+                }
+            ),
+        ]
+    )
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed-pointer-fallback"
+    assert payload["steps"][1]["status"] == "failed-pointer-fallback"
+    assert payload["steps"][1]["pointerStatus"] == "fail"
+    assert payload["steps"][1]["pointerFailureReason"] == "match-not-unique"
+
+
 def test_run_visual_coverage_gap_with_vision_pass_succeeds_with_fallback(tmp_path: Path, capsys) -> None:
     root = _automation_root(tmp_path)
     _add_reviewed_vision_submit_locator(root)
@@ -1606,6 +1728,36 @@ locators:
       target: submit-button
       selectors:
         text: Submit
+      reviewState: reviewed
+""",
+    )
+
+
+def _add_reviewed_pointer_submit_locator(root: Path) -> None:
+    _write(
+        root / "locators.yaml",
+        """
+apiVersion: client-automation-contracts.v1
+kind: LocatorSet
+metadata:
+  id: locators
+locators:
+  submit-button:
+    uia:
+      target: submit-button
+      selectors:
+        automationId: submit
+      reviewState: reviewed
+    vision:
+      target: submit-button
+      selectors:
+        text: Submit
+        region: footer.actions
+      reviewState: reviewed
+    pointer:
+      target: submit-button
+      selectors:
+        point: center
       reviewState: reviewed
 """,
     )

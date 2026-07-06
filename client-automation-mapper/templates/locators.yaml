@@ -11,3 +11,14 @@ locators:
         automationId: main.content
         controlType: PaneControl
       reviewState: reviewed
+    vision:
+      target: main-content
+      selectors:
+        text: Main Content
+        region: main
+      reviewState: generated
+    pointer:
+      target: main-content
+      selectors:
+        point: center
+      reviewState: generated

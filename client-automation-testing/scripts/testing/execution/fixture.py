@@ -14,8 +14,11 @@ from scripts.testing.common import emit, error, write_output
 
 UIA_STATUSES = frozenset({"pass", "fail", "coverage-gap", "interactive-gap"})
 VISION_STATUSES = frozenset({"pass", "fail"})
+POINTER_STATUSES = frozenset({"pass", "fail"})
 INTERACTIVE_ACTIONS = frozenset({"click", "fill", "invoke", "drag", "type", "read"})
 VISUAL_PROOF_ACTIONS = frozenset({"wait", "assert", "screenshot", "wait_visible"})
+POINTER_FALLBACK_ACTIONS = frozenset({"click", "fill", "drag", "type", "right_click", "double_click"})
+MIN_POINTER_CONFIDENCE = 0.9
 
 
 def load_runtime_config(path_text: str | None) -> tuple[Mapping[str, object], dict[str, str] | None]:
@@ -61,6 +64,13 @@ def load_fixture(fixture_text: str | None) -> tuple[Mapping[str, object], dict[s
         vision_status = facts.get("vision")
         if vision_status is not None and vision_status not in VISION_STATUSES:
             return {}, error(f"fixture.steps.{step_id}.vision", f"unsupported vision status '{vision_status}'")
+        pointer = facts.get("pointer")
+        if pointer is not None:
+            if not isinstance(pointer, Mapping):
+                return {}, error(f"fixture.steps.{step_id}.pointer", "pointer fixture must be a JSON object")
+            pointer_status = pointer.get("status", "pass")
+            if pointer_status not in POINTER_STATUSES:
+                return {}, error(f"fixture.steps.{step_id}.pointer.status", f"unsupported pointer status '{pointer_status}'")
     return loaded, None
 
 
@@ -83,13 +93,15 @@ def execute_fixture_run(
     failure_status: str | None = None
     automation_health = "healthy"
     used_visual_fallback = False
+    used_pointer_fallback = False
 
     for step in steps:
         assert isinstance(step, CompiledStep)
         facts = step_facts.get(step.stepId, {})
         uia_status = str(facts.get("uia", "pass"))
         vision_status = facts.get("vision")
-        step_result = _base_step_result(step, uia_status, vision_status)
+        pointer_fact = facts.get("pointer")
+        step_result = _base_step_result(step, uia_status, vision_status, pointer_fact)
 
         if uia_status == "pass":
             step_result["status"] = "passed"
@@ -97,6 +109,23 @@ def execute_fixture_run(
             step_result["status"] = "failed"
             failure_status = failure_status or "failed"
             automation_health = "failed"
+        elif _can_use_pointer_fallback(step) and (
+            uia_status == "interactive-gap" or uia_status == "coverage-gap"
+        ):
+            pointer_result = _pointer_fallback_result(pointer_fact)
+            if pointer_result["status"] == "pass":
+                step_result["status"] = "passed-with-pointer-fallback"
+                used_pointer_fallback = True
+                coverage_gaps.append(_coverage_gap(scenario.scenario_id, step, uia_status, "uia-action-required"))
+                fallbacks.append(_pointer_fallback_entry(scenario.scenario_id, step, uia_status))
+            else:
+                step_result["status"] = "failed-pointer-fallback"
+                step_result["pointerStatus"] = "fail"
+                step_result["pointerFailureReason"] = pointer_result["reason"]
+                coverage_gaps.append(_coverage_gap(scenario.scenario_id, step, uia_status, "pointer-fallback-missing"))
+                failure_status = failure_status or "failed-pointer-fallback"
+                if automation_health != "failed":
+                    automation_health = "blocked"
         elif uia_status == "interactive-gap" or (
             uia_status == "coverage-gap" and step.action in INTERACTIVE_ACTIONS
         ):
@@ -124,6 +153,11 @@ def execute_fixture_run(
         ci_verdict = "fail"
     elif used_visual_fallback:
         status = "passed-with-visual-fallback"
+        execution_status = "passed"
+        automation_health = "known-fallback"
+        ci_verdict = "pass"
+    elif used_pointer_fallback:
+        status = "passed-with-pointer-fallback"
         execution_status = "passed"
         automation_health = "known-fallback"
         ci_verdict = "pass"
@@ -259,6 +293,7 @@ def _base_step_result(
     step: CompiledStep,
     uia_status: str,
     vision_status: object,
+    pointer_fact: object = None,
 ) -> dict[str, object]:
     result: dict[str, object] = {
         "stepId": step.stepId,
@@ -269,11 +304,34 @@ def _base_step_result(
     }
     if vision_status is not None:
         result["visionStatus"] = vision_status
+    if isinstance(pointer_fact, Mapping):
+        result["pointerStatus"] = str(pointer_fact.get("status", "pass"))
     return result
 
 
 def _can_use_visual_fallback(step: CompiledStep) -> bool:
     return step.fallbackVia == "vision" and step.action in VISUAL_PROOF_ACTIONS
+
+
+def _can_use_pointer_fallback(step: CompiledStep) -> bool:
+    return step.fallbackVia == "pointer" and step.action in POINTER_FALLBACK_ACTIONS
+
+
+def _pointer_fallback_result(pointer_fact: object) -> dict[str, str]:
+    if not isinstance(pointer_fact, Mapping):
+        return {"status": "fail", "reason": "pointer-fact-missing"}
+    if pointer_fact.get("status", "pass") != "pass":
+        return {"status": "fail", "reason": "pointer-status-failed"}
+    if pointer_fact.get("uniqueMatch") is not True:
+        return {"status": "fail", "reason": "match-not-unique"}
+    confidence = pointer_fact.get("confidence", 0.0)
+    if not isinstance(confidence, (int, float)) or isinstance(confidence, bool) or float(confidence) < MIN_POINTER_CONFIDENCE:
+        return {"status": "fail", "reason": "confidence-too-low"}
+    if pointer_fact.get("preActionRecapture") != "pass":
+        return {"status": "fail", "reason": "pre-action-recapture-failed"}
+    if pointer_fact.get("postcondition") != "pass":
+        return {"status": "fail", "reason": "postcondition-failed"}
+    return {"status": "pass", "reason": ""}
 
 
 def _coverage_gap(
@@ -308,4 +366,21 @@ def _fallback_entry(
         "uiaStatus": uia_status,
         "visionStatus": vision_status,
         "reason": "uia-coverage-gap",
+    }
+
+
+def _pointer_fallback_entry(
+    scenario_id: str,
+    step: CompiledStep,
+    uia_status: str,
+) -> dict[str, object]:
+    return {
+        "scenarioId": scenario_id,
+        "stepId": step.stepId,
+        "action": step.action,
+        "from": "uia",
+        "to": "pointer",
+        "uiaStatus": uia_status,
+        "pointerStatus": "pass",
+        "reason": "uia-action-required",
     }

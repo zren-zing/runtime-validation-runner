@@ -14,8 +14,10 @@ API_VERSION = "client-automation-contracts.v1"
 
 UIA_DRIVER = "uia"
 VISION_DRIVER = "vision"
+POINTER_DRIVER = "pointer"
 
 MUTATING_ACTIONS = frozenset({"click", "fill", "invoke", "drag", "type", "right_click", "double_click"})
+POINTER_ACTIONS = frozenset({"click", "fill", "drag", "type", "right_click", "double_click"})
 NON_MUTATING_ACTIONS = frozenset({"wait", "assert", "read", "screenshot"})
 VISUAL_PROOF_ACTIONS = frozenset({"wait", "assert", "screenshot"})
 SUPPORTED_STEP_ACTIONS = frozenset(
@@ -39,6 +41,7 @@ SUPPORTED_STEP_ACTIONS = frozenset(
 DRIVER_CAPABILITIES: Mapping[str, frozenset[str]] = {
     UIA_DRIVER: MUTATING_ACTIONS | NON_MUTATING_ACTIONS,
     VISION_DRIVER: VISUAL_PROOF_ACTIONS,
+    POINTER_DRIVER: POINTER_ACTIONS,
 }
 
 
@@ -99,6 +102,7 @@ class WindowBinding:
 class LocatorLaneReview:
     uia: ReviewState | None = None
     vision: ReviewState | None = None
+    pointer: ReviewState | None = None
 
     def is_uia_reviewed(self) -> bool:
         return _is_reviewed(self.uia)
@@ -106,11 +110,15 @@ class LocatorLaneReview:
     def is_vision_reviewed(self) -> bool:
         return _is_reviewed(self.vision)
 
+    def is_pointer_reviewed(self) -> bool:
+        return _is_reviewed(self.pointer)
+
 
 @dataclass(frozen=True, slots=True)
 class LocatorReviewState:
     uia: ReviewState = ReviewState.GENERATED
     vision: ReviewState = ReviewState.GENERATED
+    pointer: ReviewState = ReviewState.GENERATED
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,6 +265,8 @@ class FlowStepDefinition:
     fallback_via_is_explicit: bool = field(default=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        if self.via == POINTER_DRIVER:
+            raise ValueError("Driver 'pointer' is fallback-only; use fallbackVia")
         if self.via is not None:
             validate_driver_action(self.via, self.action)
         if self.fallbackVia is not None:
@@ -280,6 +290,7 @@ class LocatorDefinition:
     target: str
     uia: LocatorLaneDefinition | None = None
     vision: LocatorLaneDefinition | None = None
+    pointer: LocatorLaneDefinition | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,8 +358,8 @@ class CompiledStep:
         object.__setattr__(self, "params", _immutable_mapping(self.params))
 
 
-def declared_driver_names() -> tuple[str, str]:
-    return (UIA_DRIVER, VISION_DRIVER)
+def declared_driver_names() -> tuple[str, str, str]:
+    return (UIA_DRIVER, VISION_DRIVER, POINTER_DRIVER)
 
 
 def driver_supports_action(driver: str, action: str) -> bool:
@@ -358,7 +369,8 @@ def driver_supports_action(driver: str, action: str) -> bool:
 
 def validate_driver_name(driver: str) -> str:
     if driver not in DRIVER_CAPABILITIES:
-        raise ValueError(f"Unknown driver '{driver}'. Expected one of: uia, vision")
+        expected = ", ".join(declared_driver_names())
+        raise ValueError(f"Unknown driver '{driver}'. Expected one of: {expected}")
     return driver
 
 
@@ -525,9 +537,10 @@ def _parse_locator_definition(target_key: str, value: object) -> LocatorDefiniti
         raise ValueError(f"Locator '{target_key}' must be a mapping")
     uia = _parse_locator_lane(target_key, "uia", value.get("uia"))
     vision = _parse_locator_lane(target_key, "vision", value.get("vision"))
-    if uia is None and vision is None:
-        raise ValueError(f"Locator '{target_key}' must define uia or vision lane")
-    return LocatorDefinition(target=target_key, uia=uia, vision=vision)
+    pointer = _parse_locator_lane(target_key, "pointer", value.get("pointer"))
+    if uia is None and vision is None and pointer is None:
+        raise ValueError(f"Locator '{target_key}' must define uia, vision, or pointer lane")
+    return LocatorDefinition(target=target_key, uia=uia, vision=vision, pointer=pointer)
 
 
 def _parse_locator_lane(target_key: str, driver: str, value: object) -> LocatorLaneDefinition | None:
@@ -617,11 +630,15 @@ def _compile_step(
     via = step.via if step.via_is_explicit else _default_driver(defaults, "via")
     fallback_via = step.fallbackVia if step.fallback_via_is_explicit else _default_driver(defaults, "fallbackVia")
     if via is not None:
+        if via == POINTER_DRIVER:
+            raise ValueError(f"Step '{step.stepId}' primary lane 'pointer' is not supported; use fallbackVia")
         validate_driver_action(via, step.action)
         _validate_vision_driver(step, via, locator, "primary")
+        _validate_pointer_driver(step, via, locator, "primary")
     if fallback_via is not None:
         validate_driver_action(fallback_via, step.action)
         _validate_vision_driver(step, fallback_via, locator, "fallback")
+        _validate_pointer_driver(step, fallback_via, locator, "fallback")
     return CompiledStep(
         stepId=step.stepId,
         action=step.action,
@@ -656,6 +673,22 @@ def _validate_vision_driver(
         raise ValueError(
             f"Vision {role} for target '{step.target}' requires reviewed or ci-approved locator lane"
         )
+
+
+def _validate_pointer_driver(
+    step: FlowStepDefinition,
+    driver: str,
+    locator: LocatorDefinition | None,
+    role: str,
+) -> None:
+    if driver != POINTER_DRIVER:
+        return
+    if locator is None:
+        raise ValueError(f"Pointer {role} for step '{step.stepId}' requires a target locator")
+    if locator.vision is None or not _is_reviewed(locator.vision.review_state):
+        raise ValueError(f"Pointer {role} for target '{step.target}' requires reviewed vision lane")
+    if locator.pointer is None or not _is_reviewed(locator.pointer.review_state):
+        raise ValueError(f"Pointer {role} for target '{step.target}' requires reviewed pointer lane")
 
 
 def _immutable_mapping(values: Mapping[str, object]) -> Mapping[str, object]:

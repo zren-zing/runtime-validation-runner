@@ -1,6 +1,6 @@
 ---
 name: client-automation-testing
-description: Use when validating, compiling, running, or secret-scanning client automation scenarios; when working with locators.yaml, flows.yaml, scenarios/*.yaml, coverage snapshots, runtime config, result JSON, CI validation gates, fixture runs, live runs, UIA-first execution, or reviewed vision proof fallback.
+description: Use when validating, compiling, running, or secret-scanning client automation scenarios; when working with locators.yaml, flows.yaml, scenarios/*.yaml, coverage snapshots, runtime config, result JSON, CI validation gates, fixture runs, live runs, UIA-first execution, reviewed vision proof fallback, or reviewed pointer fallback.
 ---
 
 # Client Automation Testing
@@ -11,11 +11,11 @@ fixture-driven validation, and emits deterministic JSON for CI.
 
 ## Rules
 
-- Support only `uia` and `vision`.
+- Support only `uia`, `vision`, and reviewed `pointer` fallback.
 - Do not use bridge drivers, hidden application endpoints, hidden protocols,
   debug-only hooks, or source inspection to infer business paths or locators.
-- Treat UIA as the only interactive lane for click, fill, invoke, drag, type,
-  and read operations.
+- Treat UIA as the primary interactive lane for click, fill, invoke, drag,
+  type, and read operations.
 - For every executable action, try UIA capabilities and target-window message
   execution before reporting an input coverage gap.
 - Do not call UIA wrapper mouse helpers such as `Click`, `RightClick`, or
@@ -23,12 +23,17 @@ fixture-driven validation, and emits deterministic JSON for CI.
   operate the user's real mouse.
 - Do not perform real physical mouse or keyboard input from this skill. When
   UIA/window-message execution is unavailable, record `physicalInput.required`
-  and hand the gap to mapper or the user for explicit repair.
+  or use a reviewed `fallbackVia: pointer` lane that is bound to the target
+  window, backed by reviewed vision recognition, and fail-closed.
 - Use vision only for visual waits, target-window screenshots, and
-  visible-proof assertions.
+  visible-proof assertions, or as the reviewed recognition source for pointer
+  fallback.
+- Use pointer only as an explicit `fallbackVia: pointer` lane for click, fill,
+  drag, type, right_click, and double_click. Never use `via: pointer`, never use
+  pointer for invoke/read/assert/wait/screenshot, and never bypass review gates.
 - Scope every live vision screenshot, crop, OCR source, and target match to the
   bound application window. Never capture the full desktop or active screen.
-- Do not introduce any automation lane beyond UIA and vision.
+- Do not introduce any automation lane beyond UIA, vision, and pointer.
 - Keep all maps, examples, and diagnostics application-neutral.
 - Do not write secrets, runtime config values, OCR text, screenshots, or raw
   evidence into stdout or committed files.
@@ -39,6 +44,11 @@ fixture-driven validation, and emits deterministic JSON for CI.
 
 - The task is to discover new UIA locators, visual fallback candidates, dynamic
   states, or business-domain ownership. Use `client-automation-mapper`.
+- The user asks from the testing surface to generate, build, map, or refresh a
+  map for an already-running client. Handoff to `client-automation-mapper` and
+  make `capture-session --ready-confirm --capture-unchanged --capture-visual`
+  the first-priority workflow; do not substitute a one-shot `discover-uia`
+  capture unless the user explicitly confirms single-state scope.
 - The requested strategy requires bridge hooks, hidden endpoints, protocol
   drivers, source scanning, full-desktop screenshots, or physical input as the
   default path. Those are outside this skill.
@@ -71,7 +81,17 @@ shape.
 ```json
 {
   "steps": {
-    "wait-main": { "uia": "coverage-gap", "vision": "pass" }
+    "wait-main": { "uia": "coverage-gap", "vision": "pass" },
+    "press-submit": {
+      "uia": "interactive-gap",
+      "pointer": {
+        "status": "pass",
+        "uniqueMatch": true,
+        "confidence": 0.95,
+        "preActionRecapture": "pass",
+        "postcondition": "pass"
+      }
+    }
   }
 }
 ```
@@ -79,7 +99,10 @@ shape.
 Supported UIA fixture statuses are `pass`, `fail`, `coverage-gap`, and
 `interactive-gap`. Vision statuses are `pass` and `fail`. A vision pass can only
 recover an explicit `fallbackVia: vision` step when the action is visual-proof
-safe.
+safe. Pointer facts can only recover an explicit `fallbackVia: pointer` step
+when the UIA status is `coverage-gap` or `interactive-gap`, the pointer lane is
+reviewed by contract, the match is unique, confidence is at least `0.9`, the
+pre-action recapture passes, and the postcondition passes.
 
 Use `--business-domain <domain>` when the request names a business area instead
 of a specific scenario. The domain must come from mapper-reviewed scenario
@@ -89,10 +112,17 @@ rather than guessing from the current UI.
 Use `run --live` only when executing a compiled scenario against a bound local
 target window. Live mode uses UIA for interaction and writes
 `map-feedback.json` when a locator, dynamic state, assertion, or path is not
-reliable enough for automation.
+reliable enough for automation. When a step declares reviewed
+`fallbackVia: pointer`, live mode may use a pointer driver only after UIA
+reports `physical-input-required` and the pointer driver proves the same
+fail-closed gates as fixture mode.
 
 Testing-to-mapper handoff rules:
 
+- If the user asks testing to generate a map for an already-running client,
+  stop testing execution and ask mapper to run an operator-confirmed
+  `capture-session`. Keep asking for the next prepared state until the operator
+  says the map is complete.
 - If `--business-domain` has no unique mapper-reviewed scenario match, stop and
   ask mapper to run `infer-business`.
 - If CI freshness needs proof, use mapper `assess-uia-coverage`, then feed the
@@ -100,9 +130,10 @@ Testing-to-mapper handoff rules:
 - If live feedback contains `requestedMapperAction: "capture-state"`, ask
   mapper to capture that dynamic state. Otherwise use mapper `apply-feedback`
   to generate a reviewable map patch.
-- If live execution reports physical input required, treat it as a coverage gap
-  for mapper or the application owner, not as permission to operate the user's
-  mouse or keyboard out of band.
+- If live execution reports physical input required and no reviewed pointer
+  fallback is available, treat it as a coverage gap for mapper or the
+  application owner, not as permission to operate the user's mouse or keyboard
+  out of band.
 
 Live mode must not guess a business path silently. If the authored flow is
 ambiguous, prefer reviewed flows and locators first, then generated candidates;
@@ -111,10 +142,12 @@ is not reliable.
 
 Physical mouse and keyboard operations are outside this skill's execution path.
 For every executable step, live mode must first attempt UIA Pattern execution
-or target-window message execution. Only when that layer is unavailable may
-results record `physicalInput.used: false` and `physicalInput.required: true`.
-That metadata is a coverage signal for map repair or UIA exposure work; it is
-not permission to operate real external input.
+or target-window message execution. Only when that layer is unavailable may a
+reviewed pointer fallback run. If the pointer contract is missing or fails its
+gates, results record `physicalInput.used: false` and
+`physicalInput.required: true`. That metadata is a coverage signal for map
+repair or UIA exposure work; it is not permission to operate real external
+input.
 
 ## Resources
 
