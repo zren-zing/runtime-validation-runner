@@ -28,6 +28,7 @@ class CaptureSessionDeps:
     iter_uia_samples: Callable[..., Iterable[list[dict[str, object]]]]
     iter_visual_samples: Callable[..., Iterable[bytes]]
     fingerprint_candidates: Callable[[Sequence[Mapping[str, object]]], str]
+    derive_regions: Callable[[Sequence[Mapping[str, object]]], list[dict[str, object]]]
     visual_hash: Callable[[bytes], str]
     capture_page_payload: Callable[[str, str, Sequence[Mapping[str, object]]], dict[str, object]]
     write_json_file: Callable[[Path, Mapping[str, object]], dict[str, str] | None]
@@ -36,6 +37,7 @@ class CaptureSessionDeps:
     relative_name: Callable[[Path, Path], str]
     write_pages_yaml: Callable[[Path, Sequence[Mapping[str, object]]], dict[str, str] | None]
     next_capture_decision: Callable[..., dict[str, object]]
+    report_capture: Callable[..., None]
     error_factory: Callable[[str, str], dict[str, str]]
     payload_factory: Callable[[str, list[dict[str, object]], list[dict[str, str]]], dict[str, object]]
     emit: Callable[[Mapping[str, object]], None]
@@ -140,6 +142,7 @@ def run_capture_session(
                 "pageId": page_id,
                 "fingerprint": fingerprint,
                 "candidateCount": len(candidates),
+                "regions": deps.derive_regions(candidates),
                 "evidence": deps.relative_name(config.root, evidence_path),
                 "action": action,
                 "signals": {
@@ -164,6 +167,12 @@ def run_capture_session(
             if pages_error is not None:
                 deps.emit(deps.payload_factory("failed", saved_pages, [pages_error]))
                 return 1
+            deps.report_capture(
+                page_entry=page_entry,
+                candidates=candidates,
+                uia_evidence=deps.relative_name(config.root, evidence_path),
+                visual_evidence=visual_evidence,
+            )
     except KeyboardInterrupt:
         pass
     except Exception as exc:

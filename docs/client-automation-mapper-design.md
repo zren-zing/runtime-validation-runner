@@ -22,18 +22,19 @@ terms.
 
 ## Target Shape
 
-The mapper supports exactly two automation lanes:
+The mapper supports exactly three automation lanes:
 
 - `uia`: primary lane for stable automation properties.
 - `vision`: fallback lane for target-window visual recognition and visible
   proof.
-
-No additional automation lane is part of this design.
+- `pointer`: reviewed OS-input fallback lane for operating a reviewed unique
+  vision match when UIA is absent.
 
 The primary goal is:
 
-> Generate and maintain reviewed UIA and vision maps so authored scenarios can
-> run UIA-first, fall back to vision when UIA coverage is insufficient, and
+> Generate and maintain reviewed UIA, vision, and pointer fallback maps so
+> authored scenarios can run UIA-first, use vision for visible proof, use
+> reviewed pointer only when UIA is absent and fallback safety gates pass, and
 > report every missing or weak coverage point with an actionable remediation.
 
 ## Scope
@@ -60,11 +61,12 @@ In scope:
 Out of scope:
 
 - Hidden application protocol mapping.
-- Additional automation channels beyond UIA and vision.
+- Additional automation channels beyond UIA, vision, and reviewed pointer.
 - Network-submitted recognition services.
 - Automatic commit or automatic review approval.
 - Runtime-only locator guessing that is not written back as reviewable map
   data.
+- Unreviewed pointer input as an automatic exploration fallback.
 
 ## Workflows
 
@@ -690,6 +692,9 @@ Target selector is one of `--exe`, `--process-name`, or an existing
 - `scripts/mapper/discovery/vision.py`: target-window visual capture helpers.
 - `scripts/mapper/capture/session.py`: manual-navigation plus automatic
   capture-session orchestration.
+- `capture-session` records runtime UIA-derived `regions[]` in `pages.yaml`
+  for large pages with nested panels, tabs, trees, or detail panes. Region
+  hierarchy comes from observed UIA paths and bounds only.
 - `scripts/mapper/inference/business.py`: UIA + vision business-domain
   inference and review questions.
 - `scripts/mapper/validation/contracts.py`: map contract loading, review-state
@@ -795,7 +800,7 @@ Action classification:
 ## Completion Criteria
 
 The mapper is complete only when it supports the full UIA-first plus
-vision-fallback target shape.
+vision-proof and reviewed pointer-fallback target shape.
 
 Completion requires:
 
@@ -809,7 +814,8 @@ Completion requires:
 - `assess-uia-coverage` reports UIA gaps with scenario, flow, step, target,
   action, and assertion level detail.
 - `validate-vision` blocks unsafe or unreviewed fallback locators.
-- `doctor` explains UIA and vision issues with actionable recommendations.
+- `doctor` explains UIA, vision, and pointer fallback issues with actionable
+  recommendations.
 - `scrub-evidence` prevents local discovery artifacts from entering commits.
 - Every documented command has golden tests for success and failure exit codes.
 - Every coverage status has a fixture.
@@ -853,7 +859,8 @@ Completion requires:
 
 ## Required Decisions
 
-1. Confirm mapper supports only `uia` and `vision`.
+1. Confirm mapper supports only `uia`, `vision`, and reviewed fallback
+   `pointer` lanes.
 2. Confirm Pydantic models are the source of truth shared with testing.
 3. Confirm evidence directory and `.gitignore` policy.
 4. Confirm locator score thresholds and blocking policy.

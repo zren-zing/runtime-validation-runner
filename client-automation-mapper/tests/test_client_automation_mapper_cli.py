@@ -66,6 +66,57 @@ def test_validate_ci_fails_for_unreviewed_vision_fallback(tmp_path: Path, capsys
     assert "vision fallback" in payload["errors"][0]["message"].lower()
 
 
+def test_validate_fails_when_pointer_fallback_lacks_reviewed_vision_lane(tmp_path: Path, capsys) -> None:
+    root = _automation_root(
+        tmp_path,
+        action="click",
+        fallback_via="pointer",
+        vision_review_state="generated",
+        pointer_review_state="reviewed",
+    )
+
+    exit_code = main(["validate", "--automation-root", str(root), "--all"])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "pointer fallback" in payload["errors"][0]["message"].lower()
+    assert "vision lane" in payload["errors"][0]["message"].lower()
+
+
+def test_validate_fails_when_pointer_fallback_lacks_reviewed_pointer_lane(tmp_path: Path, capsys) -> None:
+    root = _automation_root(
+        tmp_path,
+        action="click",
+        fallback_via="pointer",
+        pointer_review_state="generated",
+    )
+
+    exit_code = main(["validate", "--automation-root", str(root), "--all"])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "failed"
+    assert "pointer fallback" in payload["errors"][0]["message"].lower()
+    assert "pointer lane" in payload["errors"][0]["message"].lower()
+
+
+def test_validate_passes_when_pointer_fallback_has_reviewed_vision_and_pointer_lanes(tmp_path: Path, capsys) -> None:
+    root = _automation_root(
+        tmp_path,
+        action="click",
+        fallback_via="pointer",
+        pointer_review_state="reviewed",
+    )
+
+    exit_code = main(["validate", "--automation-root", str(root), "--all"])
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["status"] == "passed"
+    assert payload["errors"] == []
+
+
 def test_assess_uia_coverage_passes_for_covered_entries(tmp_path: Path, capsys) -> None:
     root = _automation_root(tmp_path)
     fixture = _fixture(tmp_path, {"submit-button": {"exposed": True, "candidate_count": 1}})
@@ -578,6 +629,26 @@ def test_validate_vision_ci_fails_for_unreviewed_scenario_fallback(tmp_path: Pat
     ]
 
 
+def test_validate_vision_ci_reports_pointer_fallback_missing_vision_readiness(tmp_path: Path, capsys) -> None:
+    root = _automation_root(
+        tmp_path,
+        action="click",
+        fallback_via="pointer",
+        scenario_target="status-label",
+        include_uia_only_target=True,
+    )
+
+    exit_code = main(["validate-vision", "--automation-root", str(root), "--all", "--ci"])
+
+    assert exit_code == 1
+    payload = _stdout_json(capsys)
+    assert payload["checked"] == 1
+    assert {
+        "path": "scenarios/login.yaml",
+        "message": "Step 'press' pointer fallback for target 'status-label' requires reviewed vision lane",
+    } in payload["errors"]
+
+
 def test_discover_uia_requires_one_target_selector(tmp_path: Path, capsys) -> None:
     root = _automation_root(tmp_path)
     fixture = _fixture(tmp_path, {"candidates": []})
@@ -934,6 +1005,181 @@ def test_capture_session_ready_confirm_auto_saves_without_user_merge_decision(
     assert payload["pages"][1]["source"] == "user-ready-confirmed"
     assert (root / "evidence" / "capture-001.uia.json").is_file()
     assert (root / "evidence" / "capture-002.uia.json").is_file()
+
+
+def test_capture_session_ready_confirm_reports_saved_capture_for_review(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    sample = [
+        _candidate("login-username-input", "login.username.input", "Login username input", "EditControl"),
+        _candidate("login-password-input", "login.password.input", "Login password input", "EditControl"),
+        _candidate("login-submit-button", "login.submit.button", "Login submit button", "ButtonControl"),
+        _candidate("captcha-slider-handle", "captcha.slider.handle", "Captcha slider handle", "GroupControl"),
+    ]
+    monkeypatch.setattr(mapper_module, "_iter_capture_session_samples", lambda **kwargs: iter([sample]))
+    monkeypatch.setattr(mapper_module, "_iter_capture_session_visual_samples", lambda **kwargs: iter([b"login-screen"]))
+
+    exit_code = main(
+        [
+            "capture-session",
+            "--automation-root",
+            str(root),
+            "--process-name",
+            "ClientApp.exe",
+            "--ready-confirm",
+            "--capture-visual",
+            "--max-captures",
+            "1",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert exit_code == 0
+    assert payload["status"] == "passed"
+    assert "Saved capture capture-001" in captured.err
+    assert "candidates: 4" in captured.err
+    assert "Human review summary:" in captured.err
+    assert "likely module/state: form-like state" in captured.err
+    assert "review focus: inputs=2, buttons=1, security=2" in captured.err
+    assert "captured entries: Login username input, Login password input, Login submit button, Captcha slider handle" in captured.err
+    assert "UIA evidence: evidence/capture-001.uia.json" in captured.err
+    assert "visual evidence: evidence/capture-001.visual.bin" in captured.err
+    assert "login-username-input | login.username.input | Login username input | EditControl" in captured.err
+    assert "login-password-input | login.password.input | Login password input | EditControl" in captured.err
+    assert "login-submit-button | login.submit.button | Login submit button | ButtonControl" in captured.err
+    assert "captcha-slider-handle | captcha.slider.handle | Captcha slider handle | GroupControl" in captured.err
+
+
+def test_capture_session_records_runtime_uia_regions_for_review(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    decisions = tmp_path / "decisions.jsonl"
+    decisions.write_text(json.dumps({"action": "save", "pageId": "device-dashboard"}) + "\n", encoding="utf-8")
+    sample = [
+        _candidate(
+            "client-root",
+            "",
+            "Client Root",
+            "WindowControl",
+            path=["client-root"],
+            bounds={"x": 0, "y": 0, "width": 1000, "height": 720},
+            depth=0,
+        ),
+        _candidate(
+            "device-tree",
+            "device.tree",
+            "Device navigation",
+            "TreeControl",
+            path=["client-root", "main-window", "device-tree"],
+            bounds={"x": 0, "y": 80, "width": 240, "height": 620},
+            depth=2,
+        ),
+        _candidate(
+            "device-node",
+            "device.node",
+            "Device node",
+            "TreeItemControl",
+            path=["client-root", "main-window", "device-tree", "device-node"],
+            bounds={"x": 8, "y": 120, "width": 212, "height": 30},
+            depth=3,
+        ),
+        _candidate(
+            "detail-panel",
+            "detail.panel",
+            "Device detail panel",
+            "PaneControl",
+            path=["client-root", "main-window", "detail-panel"],
+            bounds={"x": 250, "y": 80, "width": 730, "height": 620},
+            depth=2,
+        ),
+        _candidate(
+            "status-tab",
+            "status.tab",
+            "Status tab",
+            "TabControl",
+            path=["client-root", "main-window", "detail-panel", "status-tab"],
+            bounds={"x": 260, "y": 90, "width": 700, "height": 570},
+            depth=3,
+        ),
+        _candidate(
+            "status-grid",
+            "status.grid",
+            "Status grid",
+            "DataGridControl",
+            path=["client-root", "main-window", "detail-panel", "status-tab", "status-grid"],
+            bounds={"x": 270, "y": 140, "width": 670, "height": 480},
+            depth=4,
+        ),
+    ]
+    monkeypatch.setattr(mapper_module, "_iter_capture_session_samples", lambda **kwargs: iter([sample]))
+
+    exit_code = main(
+        [
+            "capture-session",
+            "--automation-root",
+            str(root),
+            "--process-name",
+            "ClientApp.exe",
+            "--decision-script",
+            str(decisions),
+            "--max-captures",
+            "1",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert exit_code == 0
+    regions = payload["pages"][0]["regions"]
+    assert regions == [
+        {
+            "regionId": "device-tree",
+            "label": "Device navigation",
+            "role": "navigation",
+            "path": ["client-root", "main-window", "device-tree"],
+            "candidateCount": 2,
+            "fingerprint": regions[0]["fingerprint"],
+            "bounds": {"x": 0, "y": 80, "width": 240, "height": 620},
+            "targets": ["device-tree", "device-node"],
+            "children": [],
+        },
+        {
+            "regionId": "detail-panel",
+            "label": "Device detail panel",
+            "role": "detail-panel",
+            "path": ["client-root", "main-window", "detail-panel"],
+            "candidateCount": 3,
+            "fingerprint": regions[1]["fingerprint"],
+            "bounds": {"x": 250, "y": 80, "width": 730, "height": 620},
+            "targets": ["detail-panel", "status-tab", "status-grid"],
+            "children": [
+                {
+                    "regionId": "status-tab",
+                    "label": "Status tab",
+                    "role": "tab",
+                    "path": ["client-root", "main-window", "detail-panel", "status-tab"],
+                    "candidateCount": 2,
+                    "fingerprint": regions[1]["children"][0]["fingerprint"],
+                    "bounds": {"x": 260, "y": 90, "width": 700, "height": 570},
+                    "targets": ["status-tab", "status-grid"],
+                    "children": [],
+                }
+            ],
+        },
+    ]
+    pages = yaml.safe_load((root / "pages.yaml").read_text(encoding="utf-8"))
+    assert pages["pages"][0]["regions"] == regions
+    assert "Regions:" in captured.err
+    assert "- navigation: Device navigation (2 candidates)" in captured.err
+    assert "- detail-panel: Device detail panel (3 candidates)" in captured.err
+    assert "  - tab: Status tab (2 candidates)" in captured.err
 
 
 def test_capture_session_ready_confirm_happens_before_sampling(
@@ -1500,6 +1746,75 @@ def test_apply_feedback_preserves_execution_context_for_mapper_followup(tmp_path
     assert payload["changes"][0]["severity"] == "blocking"
     assert payload["changes"][0]["candidateHints"] == [{"target": "device-node-menu"}]
     assert payload["changes"][0]["evidence"] == [{"kind": "uia", "path": "evidence/menu.uia.json"}]
+
+
+def test_apply_feedback_generates_pointer_fallback_and_uia_remediation_for_input_gap(
+    tmp_path: Path,
+    capsys,
+) -> None:
+    root = _automation_root(tmp_path)
+    feedback = _feedback_file(
+        tmp_path,
+        {
+            "apiVersion": "client-automation-feedback.v1",
+            "scenarioId": "login",
+            "runId": "run-001",
+            "windowBindingId": "binding-001",
+            "sourceHashes": _source_hashes(root),
+            "events": [
+                {
+                    "eventId": "event-001",
+                    "kind": "Mapping",
+                    "scenarioStepId": "press",
+                    "action": "click",
+                    "target": "submit-button",
+                    "status": "physical-input-required",
+                    "severity": "blocking",
+                    "reason": "uia-action-unsupported",
+                    "requestedMapperAction": "apply-feedback",
+                    "candidateHints": [
+                        {
+                            "driver": "vision",
+                            "selectors": {"text": "Submit", "region": "footer.actions"},
+                            "confidence": 0.93,
+                        }
+                    ],
+                }
+            ],
+        },
+    )
+    output = tmp_path / "reports" / "map-patch.json"
+
+    exit_code = main(
+        [
+            "apply-feedback",
+            "--automation-root",
+            str(root),
+            "--feedback",
+            str(feedback),
+            "--output",
+            str(output),
+        ]
+    )
+
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    assert exit_code == 0
+    assert capsys.readouterr().out == ""
+    change = payload["changes"][0]
+    assert change["type"] == "fallback-candidate"
+    assert change["reviewState"] == "generated"
+    assert change["vision"]["selectors"] == {"text": "Submit", "region": "footer.actions"}
+    assert change["vision"]["reviewState"] == "generated"
+    assert change["pointer"]["source"] == "vision"
+    assert change["pointer"]["operation"] == "click"
+    assert change["pointer"]["reviewState"] == "generated"
+    assert change["pointer"]["preconditions"]["requireUniqueMatch"] is True
+    assert change["pointer"]["preconditions"]["recaptureBeforeAction"] is True
+    assert change["pointer"]["postconditions"]["failClosed"] is True
+    assert change["uiaRemediation"]["target"] == "submit-button"
+    assert change["uiaRemediation"]["action"] == "click"
+    assert change["uiaRemediation"]["required"]["AutomationId"] == "submit-button"
+    assert change["uiaRemediation"]["required"]["patterns"] == ["InvokePattern"]
 
 
 def test_apply_feedback_missing_feedback_emits_structured_error(
@@ -2250,6 +2565,30 @@ def test_mark_reviewed_updates_vision_lane(tmp_path: Path, capsys) -> None:
     load_locator_set_yaml((root / "locators.yaml").read_text(encoding="utf-8"))
 
 
+def test_mark_reviewed_updates_pointer_lane(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path, pointer_review_state="generated")
+
+    exit_code = main(
+        [
+            "mark-reviewed",
+            "--automation-root",
+            str(root),
+            "--target",
+            "submit-button",
+            "--lane",
+            "pointer",
+        ]
+    )
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert payload["updated"] == [{"path": "locators.yaml", "target": "submit-button", "lane": "pointer"}]
+    locators = load_locator_set_yaml((root / "locators.yaml").read_text(encoding="utf-8"))
+    pointer = locators.locators["submit-button"].pointer
+    assert pointer is not None
+    assert pointer.review_state.value == "reviewed"
+
+
 def test_mark_reviewed_updates_flow(tmp_path: Path, capsys) -> None:
     root = _automation_root(tmp_path)
     _write(root / "flows.yaml", _flows_with_review_yaml("generated"))
@@ -2476,6 +2815,34 @@ def test_doctor_reports_unreviewed_vision(tmp_path: Path, capsys) -> None:
     assert "review vision fallback" in payload["recommendations"]
 
 
+def test_doctor_reports_pointer_readiness_gaps(tmp_path: Path, capsys) -> None:
+    root = _automation_root(
+        tmp_path,
+        vision_review_state="generated",
+        pointer_review_state="generated",
+    )
+
+    exit_code = main(["doctor", "--automation-root", str(root), "--target", "submit-button"])
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert {"code": "vision-unreviewed", "target": "submit-button"} in payload["findings"]
+    assert {"code": "pointer-unreviewed", "target": "submit-button"} in payload["findings"]
+    assert "review vision fallback" in payload["recommendations"]
+    assert "review pointer fallback" in payload["recommendations"]
+
+
+def test_doctor_reports_pointer_requires_vision_lane(tmp_path: Path, capsys) -> None:
+    root = _automation_root(tmp_path, pointer_review_state="reviewed", include_vision_lane=False)
+
+    exit_code = main(["doctor", "--automation-root", str(root), "--target", "submit-button"])
+
+    assert exit_code == 0
+    payload = _stdout_json(capsys)
+    assert {"code": "pointer-missing-vision", "target": "submit-button"} in payload["findings"]
+    assert "add reviewed vision lane for pointer fallback readiness" in payload["recommendations"]
+
+
 def test_doctor_rejects_invalid_discovery(tmp_path: Path, capsys) -> None:
     root = _automation_root(tmp_path)
     discovery = tmp_path / "discovery.json"
@@ -2696,10 +3063,12 @@ def _automation_root(
     uia_review_state: str = "reviewed",
     vision_review_state: str = "reviewed",
     vision_selectors: str = "text: Submit",
+    pointer_review_state: str | None = None,
     action: str = "click",
     fallback_via: str | None = None,
     scenario_target: str = "submit-button",
     include_uia_only_target: bool = False,
+    include_vision_lane: bool = True,
 ) -> Path:
     root = tmp_path / "automation"
     (root / "scenarios").mkdir(parents=True)
@@ -2709,7 +3078,9 @@ def _automation_root(
             uia_review_state=uia_review_state,
             vision_review_state=vision_review_state,
             vision_selectors=vision_selectors,
+            pointer_review_state=pointer_review_state,
             include_uia_only_target=include_uia_only_target,
+            include_vision_lane=include_vision_lane,
         ),
     )
     _write(root / "flows.yaml", _flows_yaml())
@@ -2740,8 +3111,17 @@ def _source_hashes(root: Path) -> dict[str, str]:
     }
 
 
-def _candidate(target: str, automation_id: str, name: str, control_type: str) -> dict[str, object]:
-    return {
+def _candidate(
+    target: str,
+    automation_id: str,
+    name: str,
+    control_type: str,
+    *,
+    path: list[str] | None = None,
+    bounds: dict[str, int] | None = None,
+    depth: int | None = None,
+) -> dict[str, object]:
+    candidate: dict[str, object] = {
         "target": target,
         "automationId": automation_id,
         "name": name,
@@ -2752,6 +3132,13 @@ def _candidate(target: str, automation_id: str, name: str, control_type: str) ->
             "controlType": control_type,
         },
     }
+    if path is not None:
+        candidate["path"] = path
+    if bounds is not None:
+        candidate["bounds"] = bounds
+    if depth is not None:
+        candidate["depth"] = depth
+    return candidate
 
 
 class _FakeRect:
@@ -2814,10 +3201,33 @@ def _locators_yaml(
     uia_review_state: str,
     vision_review_state: str,
     vision_selectors: str,
+    pointer_review_state: str | None,
     include_uia_only_target: bool,
+    include_vision_lane: bool,
 ) -> str:
     selectors_header = "selectors:" if vision_selectors else "selectors: {}"
     selectors_block = f"\n{_indent(vision_selectors, 8)}" if vision_selectors else ""
+    vision_locator = (
+        f"""
+    vision:
+      target: submit-button
+      {selectors_header}{selectors_block}
+      reviewState: {vision_review_state}
+"""
+        if include_vision_lane
+        else ""
+    )
+    pointer_locator = (
+        f"""
+    pointer:
+      target: submit-button
+      selectors:
+        point: center
+      reviewState: {pointer_review_state}
+"""
+        if pointer_review_state is not None
+        else ""
+    )
     uia_only_locator = (
         """
   status-label:
@@ -2842,10 +3252,7 @@ locators:
       selectors:
         automationId: submit
       reviewState: {uia_review_state}
-    vision:
-      target: submit-button
-      {selectors_header}{selectors_block}
-      reviewState: {vision_review_state}
+{vision_locator}{pointer_locator}
 {uia_only_locator}
 """
 

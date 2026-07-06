@@ -18,6 +18,7 @@ from scripts.client_automation_contracts import (
     API_VERSION,
     FlowSet,
     LocatorSet,
+    POINTER_DRIVER,
     ReviewState,
     ScenarioDefinitionV1,
     VISION_DRIVER,
@@ -374,6 +375,7 @@ def _capture_session_command(args: argparse.Namespace) -> int:
         iter_uia_samples=_iter_capture_session_samples,
         iter_visual_samples=_iter_capture_session_visual_samples,
         fingerprint_candidates=_fingerprint_candidates,
+        derive_regions=_derive_capture_regions,
         visual_hash=_visual_hash,
         capture_page_payload=_capture_page_payload,
         write_json_file=_write_json_file,
@@ -382,6 +384,7 @@ def _capture_session_command(args: argparse.Namespace) -> int:
         relative_name=_relative_name,
         write_pages_yaml=_write_pages_yaml,
         next_capture_decision=_next_capture_decision,
+        report_capture=_report_saved_capture,
         error_factory=_error,
         payload_factory=_capture_session_payload,
         emit=_emit,
@@ -700,6 +703,17 @@ def _doctor_command(args: argparse.Namespace) -> int:
             if locator.vision is not None and locator.vision.review_state not in REVIEWED_STATES:
                 findings.append({"code": "vision-unreviewed", "target": target})
                 recommendations.append("review vision fallback")
+            if locator.pointer is not None:
+                if locator.vision is None:
+                    findings.append({"code": "pointer-missing-vision", "target": target})
+                    recommendations.append("add reviewed vision lane for pointer fallback readiness")
+                elif locator.vision.review_state not in REVIEWED_STATES:
+                    findings.append({"code": "pointer-vision-unreviewed", "target": target})
+                    if "review vision fallback" not in recommendations:
+                        recommendations.append("review vision fallback")
+                if locator.pointer.review_state not in REVIEWED_STATES:
+                    findings.append({"code": "pointer-unreviewed", "target": target})
+                    recommendations.append("review pointer fallback")
 
     _emit(_doctor_payload(target, args.query, findings, recommendations, [], "passed"))
     return 0
@@ -871,6 +885,326 @@ def _next_capture_decision(
     if not page_id:
         page_id = f"page-{sample_count:03d}"
     return {"action": raw_action, "pageId": _slug(page_id)}
+
+
+def _report_saved_capture(
+    *,
+    page_entry: Mapping[str, object],
+    candidates: Sequence[Mapping[str, object]],
+    uia_evidence: str,
+    visual_evidence: str | None,
+) -> None:
+    signals = page_entry.get("signals")
+    signal_text = ""
+    if isinstance(signals, Mapping):
+        signal_text = (
+            " | "
+            f"uiaChanged={bool(signals.get('uiaChanged'))} "
+            f"visualChanged={bool(signals.get('visualChanged'))} "
+            f"userReady={bool(signals.get('userReady'))}"
+        )
+    print(
+        f"Saved capture {page_entry.get('pageId')} | "
+        f"candidates: {len(candidates)}{signal_text}",
+        file=sys.stderr,
+    )
+    print(f"  fingerprint: {page_entry.get('fingerprint')}", file=sys.stderr)
+    print(f"  UIA evidence: {uia_evidence}", file=sys.stderr)
+    if visual_evidence is not None:
+        print(f"  visual evidence: {visual_evidence}", file=sys.stderr)
+    review_summary = _human_capture_review_summary(candidates)
+    print("  Human review summary:", file=sys.stderr)
+    print(f"    likely module/state: {review_summary['module']}", file=sys.stderr)
+    print(f"    review focus: {review_summary['focus']}", file=sys.stderr)
+    print(f"    captured entries: {review_summary['entries']}", file=sys.stderr)
+    regions = page_entry.get("regions")
+    if isinstance(regions, Sequence) and not isinstance(regions, (str, bytes)):
+        region_lines = _capture_region_summary_lines(regions)
+        if region_lines:
+            print("  Regions:", file=sys.stderr)
+            for line in region_lines:
+                print(f"    {line}", file=sys.stderr)
+    preview_count = min(8, len(candidates))
+    if preview_count:
+        print(f"  UIA candidates preview ({preview_count}/{len(candidates)}):", file=sys.stderr)
+    for candidate in candidates[:preview_count]:
+        print(
+            "  - "
+            + str(candidate.get("target", ""))
+            + " | "
+            + str(candidate.get("automationId", ""))
+            + " | "
+            + str(candidate.get("name", ""))
+            + " | "
+            + str(candidate.get("controlType", "")),
+            file=sys.stderr,
+        )
+
+
+def _human_capture_review_summary(candidates: Sequence[Mapping[str, object]]) -> dict[str, str]:
+    counts = {
+        "inputs": 0,
+        "buttons": 0,
+        "menus": 0,
+        "lists": 0,
+        "tables": 0,
+        "tabs": 0,
+        "security": 0,
+    }
+    entry_names: list[str] = []
+    for candidate in candidates:
+        control_type = str(candidate.get("controlType") or "")
+        target = str(candidate.get("target") or "")
+        automation_id = str(candidate.get("automationId") or "")
+        name = str(candidate.get("name") or "")
+        combined = f"{target} {automation_id} {name}".lower()
+        if control_type == "EditControl":
+            counts["inputs"] += 1
+        if control_type in {"ButtonControl", "SplitButtonControl", "HyperlinkControl"}:
+            counts["buttons"] += 1
+        if "menu" in combined or control_type in {"MenuControl", "MenuItemControl"}:
+            counts["menus"] += 1
+        if "list" in combined or "tree" in combined or control_type in {"ListControl", "TreeControl", "TreeItemControl"}:
+            counts["lists"] += 1
+        if control_type in {"TableControl", "DataGridControl"}:
+            counts["tables"] += 1
+        if control_type in {"TabControl", "TabItemControl"}:
+            counts["tabs"] += 1
+        if any(token in combined for token in ("captcha", "verify", "verification", "password")):
+            counts["security"] += 1
+        readable_name = name or _readable_identifier(automation_id) or _readable_identifier(target)
+        if readable_name and readable_name not in entry_names:
+            entry_names.append(readable_name)
+
+    module = _capture_state_hint(counts)
+    focus = ", ".join(f"{label}={count}" for label, count in counts.items() if count)
+    if not focus:
+        focus = f"structural elements={len(candidates)}"
+    entries = ", ".join(entry_names[:8]) if entry_names else "no named entries; inspect raw UIA candidates"
+    if len(entry_names) > 8:
+        entries += f", +{len(entry_names) - 8} more"
+    return {"module": module, "focus": focus, "entries": entries}
+
+
+def _capture_state_hint(counts: Mapping[str, int]) -> str:
+    if counts.get("inputs", 0) and counts.get("buttons", 0):
+        return "form-like state"
+    if counts.get("tabs", 0) and (counts.get("tables", 0) or counts.get("lists", 0)):
+        return "tabbed data state"
+    if counts.get("lists", 0) or counts.get("menus", 0):
+        return "navigation or selection state"
+    if counts.get("tables", 0):
+        return "data-heavy state"
+    return "unknown; review candidate names and evidence"
+
+
+CONTAINER_REGION_CONTROLS = frozenset(
+    {
+        "WindowControl",
+        "PaneControl",
+        "GroupControl",
+        "TabControl",
+        "TreeControl",
+        "ListControl",
+        "TableControl",
+        "DataGridControl",
+        "MenuControl",
+        "ToolBarControl",
+    }
+)
+
+
+def _derive_capture_regions(candidates: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
+    indexed = [
+        (candidate, _candidate_path_parts(candidate))
+        for candidate in candidates
+    ]
+    regions: list[dict[str, object]] = []
+    for candidate, path_parts in indexed:
+        if not path_parts or not _is_region_container(candidate):
+            continue
+        region_candidates = [
+            nested
+            for nested, nested_path in indexed
+            if _path_has_prefix(nested_path, path_parts)
+        ]
+        if len(region_candidates) <= 1:
+            continue
+        regions.append(_capture_region(candidate, path_parts, region_candidates))
+    return _nest_capture_regions(regions)
+
+
+def _capture_region(
+    candidate: Mapping[str, object],
+    path_parts: Sequence[str],
+    region_candidates: Sequence[Mapping[str, object]],
+) -> dict[str, object]:
+    label = _region_label(candidate)
+    region = {
+        "regionId": _slug(str(candidate.get("target") or path_parts[-1] or label)),
+        "label": label,
+        "role": _region_role(candidate),
+        "path": list(path_parts),
+        "candidateCount": len(region_candidates),
+        "fingerprint": _fingerprint_candidates(region_candidates),
+        "targets": [
+            str(nested.get("target"))
+            for nested in region_candidates
+            if nested.get("target")
+        ],
+        "children": [],
+    }
+    bounds = _region_bounds(candidate.get("bounds"))
+    if bounds is not None:
+        region["bounds"] = bounds
+    return region
+
+
+def _nest_capture_regions(regions: Sequence[dict[str, object]]) -> list[dict[str, object]]:
+    by_path = {
+        tuple(region["path"]): dict(region, children=[])
+        for region in sorted(regions, key=lambda item: len(item["path"]))
+        if isinstance(region.get("path"), list)
+    }
+    roots: list[dict[str, object]] = []
+    for path, region in by_path.items():
+        parent = _nearest_region_parent(path, by_path)
+        if parent is None:
+            roots.append(region)
+        else:
+            parent["children"].append(region)
+    return roots
+
+
+def _nearest_region_parent(
+    path: tuple[object, ...],
+    by_path: Mapping[tuple[object, ...], dict[str, object]],
+) -> dict[str, object] | None:
+    for index in range(len(path) - 1, 0, -1):
+        parent = by_path.get(path[:index])
+        if parent is not None:
+            return parent
+    return None
+
+
+def _capture_region_summary_lines(regions: Sequence[object], *, indent: int = 0) -> list[str]:
+    lines: list[str] = []
+    for region in regions:
+        if not isinstance(region, Mapping):
+            continue
+        prefix = "  " * indent
+        role = str(region.get("role") or "region")
+        label = str(region.get("label") or region.get("regionId") or "unnamed")
+        count = int(region.get("candidateCount") or 0)
+        lines.append(f"{prefix}- {role}: {label} ({count} candidates)")
+        children = region.get("children")
+        if isinstance(children, Sequence) and not isinstance(children, (str, bytes)):
+            lines.extend(_capture_region_summary_lines(children, indent=indent + 1))
+    return lines
+
+
+def _is_region_container(candidate: Mapping[str, object]) -> bool:
+    control_type = str(candidate.get("controlType") or "")
+    if control_type == "WindowControl" and _candidate_depth(candidate) == 0:
+        return False
+    return control_type in CONTAINER_REGION_CONTROLS
+
+
+def _candidate_depth(candidate: Mapping[str, object]) -> int | None:
+    depth = candidate.get("depth")
+    if isinstance(depth, int):
+        return depth
+    try:
+        return int(str(depth))
+    except (TypeError, ValueError):
+        return None
+
+
+def _candidate_path_parts(candidate: Mapping[str, object]) -> list[str]:
+    path = candidate.get("path")
+    if isinstance(path, str):
+        return [part for part in path.split("/") if part]
+    if isinstance(path, Sequence) and not isinstance(path, (str, bytes)):
+        return [str(part) for part in path if str(part)]
+    return []
+
+
+def _region_bounds(bounds: object) -> dict[str, int] | None:
+    if not isinstance(bounds, Mapping):
+        return None
+    live_shape = _bounds_values(bounds, ("x", "y", "width", "height"))
+    if live_shape is not None:
+        x, y, width, height = live_shape
+        return {"x": x, "y": y, "width": width, "height": height}
+    edge_shape = _bounds_values(bounds, ("left", "top", "right", "bottom"))
+    if edge_shape is None:
+        return None
+    left, top, right, bottom = edge_shape
+    return {"x": left, "y": top, "width": max(0, right - left), "height": max(0, bottom - top)}
+
+
+def _bounds_values(bounds: Mapping[str, object], keys: Sequence[str]) -> tuple[int, ...] | None:
+    values: list[int] = []
+    for key in keys:
+        value = bounds.get(key)
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            values.append(value)
+            continue
+        try:
+            values.append(int(str(value)))
+        except (TypeError, ValueError):
+            return None
+    return tuple(values)
+
+
+def _path_has_prefix(path: Sequence[str], prefix: Sequence[str]) -> bool:
+    return len(path) >= len(prefix) and list(path[: len(prefix)]) == list(prefix)
+
+
+def _region_label(candidate: Mapping[str, object]) -> str:
+    return (
+        str(candidate.get("name") or "")
+        or _readable_identifier(str(candidate.get("automationId") or ""))
+        or _readable_identifier(str(candidate.get("target") or ""))
+        or "unnamed region"
+    )
+
+
+def _region_role(candidate: Mapping[str, object]) -> str:
+    combined = " ".join(
+        [
+            str(candidate.get("target") or ""),
+            str(candidate.get("automationId") or ""),
+            str(candidate.get("name") or ""),
+            str(candidate.get("controlType") or ""),
+        ]
+    ).lower()
+    control_type = str(candidate.get("controlType") or "")
+    if "dialog" in combined or "modal" in combined or "popup" in combined:
+        return "dialog"
+    if "topbar" in combined or "toolbar" in combined or control_type == "ToolBarControl":
+        return "topbar"
+    if "sidebar" in combined or "sidemenu" in combined or "nav" in combined or control_type == "TreeControl":
+        return "navigation"
+    if "detail" in combined or "drawer" in combined or "right-panel" in combined:
+        return "detail-panel"
+    if "tab" in combined or control_type == "TabControl":
+        return "tab"
+    if control_type in {"TableControl", "DataGridControl", "ListControl"} or any(
+        token in combined for token in ("table", "grid", "list")
+    ):
+        return "data-region"
+    if "main" in combined or "content" in combined or "workspace" in combined:
+        return "content"
+    return "region"
+
+
+def _readable_identifier(value: str) -> str:
+    cleaned = value.replace("_", " ").replace("-", " ").replace(".", " ")
+    parts = [part for part in cleaned.split() if part and not part.lower().startswith("qmltype")]
+    return " ".join(parts[:6])
 
 
 def _wait_for_capture_ready() -> None:
@@ -1137,8 +1471,8 @@ def _mark_reviewed_argument_errors(target: str | None, lane: str | None) -> list
         errors.append(_error("target", "mark-reviewed requires --target"))
     if not lane:
         errors.append(_error("lane", "mark-reviewed requires --lane"))
-    elif lane not in {"uia", "vision", "flow"}:
-        errors.append(_error("lane", "invalid lane: expected uia, vision, or flow"))
+    elif lane not in {"uia", "vision", "pointer", "flow"}:
+        errors.append(_error("lane", "invalid lane: expected uia, vision, pointer, or flow"))
     return errors
 
 
@@ -1184,6 +1518,8 @@ def _lane_for_driver(locator: LocatorDefinition, driver: str | None) -> LocatorL
         return locator.uia
     if driver == VISION_DRIVER:
         return locator.vision
+    if driver == POINTER_DRIVER:
+        return locator.pointer
     return None
 
 

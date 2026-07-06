@@ -9,6 +9,7 @@ from scripts.client_automation_contracts import (
     LocatorDefinition,
     LocatorLaneDefinition,
     LocatorSet,
+    POINTER_DRIVER,
     ReviewState,
     ScenarioDefinitionV1,
     VISION_DRIVER,
@@ -147,6 +148,16 @@ def ci_review_errors(compiled: list[CompiledScenario], *, error_factory: ErrorFa
                         f"Step '{step.stepId}' vision fallback for target '{step.target}' is not reviewed",
                     )
                 )
+            if step.fallbackVia == POINTER_DRIVER:
+                errors.extend(
+                    pointer_fallback_readiness_errors(
+                        item.source.relative_path,
+                        step.stepId,
+                        step.target,
+                        step.locator,
+                        error_factory=error_factory,
+                    )
+                )
     return errors
 
 
@@ -163,17 +174,56 @@ def ci_fallback_errors(
     for source, scenario in scenarios:
         for step in expanded_steps(scenario, flow_set):
             fallback = step.fallbackVia if step.fallback_via_is_explicit else default_driver(scenario, "fallbackVia")
-            if fallback != VISION_DRIVER or step.target is None:
+            if fallback not in {VISION_DRIVER, POINTER_DRIVER} or step.target is None:
                 continue
             locator = locator_set.locators.get(step.target)
-            lane = locator.vision if locator is not None else None
-            if lane is None or lane.review_state not in REVIEWED_STATES:
-                errors.append(
-                    error_factory(
-                        source.relative_path,
-                        f"Step '{step.stepId}' vision fallback for target '{step.target}' is not reviewed",
+            if fallback == VISION_DRIVER:
+                lane = locator.vision if locator is not None else None
+                if lane is None or lane.review_state not in REVIEWED_STATES:
+                    errors.append(
+                        error_factory(
+                            source.relative_path,
+                            f"Step '{step.stepId}' vision fallback for target '{step.target}' is not reviewed",
+                        )
                     )
+                continue
+            errors.extend(
+                pointer_fallback_readiness_errors(
+                    source.relative_path,
+                    step.stepId,
+                    step.target,
+                    locator,
+                    error_factory=error_factory,
                 )
+            )
+    return errors
+
+
+def pointer_fallback_readiness_errors(
+    path: str,
+    step_id: str,
+    target: str | None,
+    locator: LocatorDefinition | None,
+    *,
+    error_factory: ErrorFactory,
+) -> list[dict[str, str]]:
+    errors: list[dict[str, str]] = []
+    vision_lane = locator.vision if locator is not None else None
+    pointer_lane = locator.pointer if locator is not None else None
+    if vision_lane is None or vision_lane.review_state not in REVIEWED_STATES:
+        errors.append(
+            error_factory(
+                path,
+                f"Step '{step_id}' pointer fallback for target '{target}' requires reviewed vision lane",
+            )
+        )
+    if pointer_lane is None or pointer_lane.review_state not in REVIEWED_STATES:
+        errors.append(
+            error_factory(
+                path,
+                f"Step '{step_id}' pointer fallback for target '{target}' requires reviewed pointer lane",
+            )
+        )
     return errors
 
 
@@ -230,6 +280,8 @@ def lane_for_driver(locator: LocatorDefinition, driver: str | None) -> LocatorLa
         return locator.uia
     if driver == VISION_DRIVER:
         return locator.vision
+    if driver == POINTER_DRIVER:
+        return locator.pointer
     return None
 
 
