@@ -195,6 +195,23 @@ def test_executor_runs_wait_and_screenshot_steps(tmp_path: Path) -> None:
     assert result["artifacts"][0]["path"] == "screenshots/02-login-page.png"
 
 
+def test_executor_enforces_scenario_timeout_during_wait_step(tmp_path: Path) -> None:
+    scenario = ScenarioDefinition(
+        scenario_id="RVA-TIMEOUT-001",
+        name="global timeout",
+        timeout_s=0.01,
+        steps=[
+            ScenarioStep(action="wait", params={"seconds": 0.05}),
+        ],
+    )
+
+    result = run_scenario(scenario, FakeDriver(), tmp_path / "run-001")
+
+    assert result["status"] == "failed"
+    assert result["error"]["type"] == "TimeoutError"
+    assert "scenario timeout exceeded" in result["steps"][0]["error"]
+
+
 def test_executor_records_screen_region_scope_when_window_capture_falls_back(tmp_path: Path) -> None:
     scenario = ScenarioDefinition(
         scenario_id="RVA-LOGIN-001",

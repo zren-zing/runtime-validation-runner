@@ -38,13 +38,15 @@ Test-Path "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
 Run a scenario:
 
 ```powershell
-python scripts/run.py --scenario <scenario-yaml> --config <runtime-config-yaml>
+python runtime-validation-runner-v2\scripts\run.py `
+  --scenario <scenario-yaml> `
+  --config <runtime-config-yaml>
 ```
 
 Run a scenario with cdb capture:
 
 ```powershell
-python scripts/run.py `
+python runtime-validation-runner-v2\scripts\run.py `
   --scenario <scenario-yaml> `
   --config <runtime-config-yaml> `
   --debug-capture cdb `
@@ -54,7 +56,7 @@ python scripts/run.py `
 Attach cdb to an existing process and run a scenario:
 
 ```powershell
-python scripts/cdb_capture.py `
+python runtime-validation-runner-v2\scripts\cdb_capture.py `
   --mode attach `
   --process-name <process-name> `
   --scenario <scenario-yaml> `
@@ -64,12 +66,33 @@ python scripts/cdb_capture.py `
 Launch under cdb and run a scenario:
 
 ```powershell
-python scripts/cdb_capture.py `
+python runtime-validation-runner-v2\scripts\cdb_capture.py `
   --mode launch `
   --exe <client-executable> `
   --scenario <scenario-yaml> `
   --config <runtime-config-yaml>
 ```
+
+## Runtime Config
+
+Start from `references/config/runtime-validation.example.yaml` and keep local
+copies outside committed source when they contain credentials:
+
+```yaml
+username: ""
+password: ""
+endpoint: "http://127.0.0.1:8080"
+
+accessible_names:
+  login.username.input: "Login username input"
+  login.password.input: "Login password input"
+  login.submit.button: "Login submit button"
+  work.main.content: "Work main content"
+```
+
+The Windows driver resolves controls by exact `AutomationId` first, then by
+exact UIA `Name` from `accessible_names`. Prefer stable `AutomationId` in the
+client whenever possible.
 
 ## Runtime Safety
 
@@ -104,6 +127,15 @@ python scripts/cdb_capture.py `
 - `screenshot`
 - `wait`
 
+Top-level scenario `timeout_s` is enforced as the global run deadline. Step
+timeouts still define local wait windows.
+
+## Accessible Contract
+
+Read `references/ACCESSIBLE.md` before adding or changing project scenarios. It
+documents how the client should expose accessible anchors, which UIA fields are
+used, all supported actions, and all supported assertions.
+
 ## Outputs
 
 Scenario runs write under `build/runtime-validation/<run-id>/` by default:
@@ -129,6 +161,8 @@ default:
 - `scripts/executor.py`: action execution.
 - `scripts/drivers/windows_uia.py`: Windows UIA driver.
 - `references/scenarios/`: neutral scenario templates.
+- `references/config/runtime-validation.example.yaml`: runtime config template.
+- `references/ACCESSIBLE.md`: accessible selector and action contract.
 
 Copy templates from `references/scenarios/` and replace executable paths, window
 selectors, and accessible selectors with project-owned values outside this skill.

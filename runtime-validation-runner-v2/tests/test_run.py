@@ -147,7 +147,31 @@ def test_build_driver_passes_cdb_capture_options(monkeypatch: pytest.MonkeyPatch
         "debug_capture": "cdb",
         "cdb_path": "C:/debuggers/cdb.exe",
         "cdb_output_dir": tmp_path / "debug-capture",
+        "accessible_names": {},
     }
+
+
+def test_read_accessible_names_config_accepts_mapping() -> None:
+    names = run_module._read_accessible_names_config(
+        {
+            "accessible_names": {
+                "login.username.input": "Project Username Field",
+                "login.submit.button": "Sign in",
+            },
+        }
+    )
+
+    assert names == {
+        "login.username.input": "Project Username Field",
+        "login.submit.button": "Sign in",
+    }
+
+
+def test_read_accessible_names_config_rejects_non_mapping() -> None:
+    with pytest.raises(ValueError) as exc_info:
+        run_module._read_accessible_names_config({"accessible_names": ["bad"]})
+
+    assert "accessible_names" in str(exc_info.value)
 
 
 @pytest.mark.parametrize(

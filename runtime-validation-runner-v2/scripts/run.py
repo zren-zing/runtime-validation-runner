@@ -88,6 +88,15 @@ def _load_runtime_config(config_path: Path | None) -> dict[str, object]:
     return cast(dict[str, object], loaded)
 
 
+def _read_accessible_names_config(runtime_config: dict[str, object]) -> dict[str, str]:
+    raw_names = runtime_config.get("accessible_names", {})
+    if raw_names in (None, ""):
+        return {}
+    if not isinstance(raw_names, dict):
+        raise ValueError("runtime config 'accessible_names' must be a mapping object")
+    return {str(key): str(value) for key, value in raw_names.items()}
+
+
 def _read_int_config(runtime_config: dict[str, object], key: str, default: int) -> int:
     raw_value = runtime_config.get(key, default)
     try:
@@ -205,6 +214,7 @@ def _build_driver(
     debug_capture: str = "none",
     cdb_path: str | None = None,
     cdb_output_dir: Path | None = None,
+    accessible_names: dict[str, str] | None = None,
 ) -> WindowsUIADriver:
     if platform.system().lower() != "windows":
         raise RuntimeError("only the Windows UIA driver is implemented in Task 4")
@@ -212,6 +222,7 @@ def _build_driver(
         debug_capture=debug_capture,
         cdb_path=cdb_path,
         cdb_output_dir=cdb_output_dir,
+        accessible_names=accessible_names or {},
     )
 
 
@@ -405,6 +416,7 @@ def main() -> int:
     project_root = _resolve_project_root(scenario_path=scenario_path)
     config_path = None if args.config in (None, "") else Path(args.config).expanduser().resolve()
     runtime_config = _load_runtime_config(config_path)
+    accessible_names = _read_accessible_names_config(runtime_config)
     cli_params = {
         "USERNAME": "" if runtime_config.get("username") is None else str(runtime_config.get("username")),
         "PASSWORD": "" if runtime_config.get("password") is None else str(runtime_config.get("password")),
@@ -437,6 +449,7 @@ def main() -> int:
             debug_capture=args.debug_capture,
             cdb_path=args.cdb_path,
             cdb_output_dir=cdb_output_dir,
+            accessible_names=accessible_names,
         )
         result = run_scenario(bound_scenario, driver, run_dir)
     except Exception as exc:

@@ -135,6 +135,7 @@ class WindowsUIADriver(UIDriver):
         debug_capture: str = "none",
         cdb_path: str | Path | None = None,
         cdb_output_dir: str | Path | None = None,
+        accessible_names: dict[str, str] | None = None,
     ) -> None:
         if auto is None:
             raise RuntimeError(
@@ -154,6 +155,10 @@ class WindowsUIADriver(UIDriver):
         self._cdb_stderr_path: Path | None = None
         self._cdb_stdout_handle: Any | None = None
         self._cdb_stderr_handle: Any | None = None
+        self._accessible_names = {
+            **EXACT_ACCESSIBLE_NAMES,
+            **(accessible_names or {}),
+        }
 
     def launch_app(self, exe_path: str, args: list[str] | None = None) -> int:
         """Launch the target application and store the process handle."""
@@ -209,10 +214,11 @@ class WindowsUIADriver(UIDriver):
     ) -> Any:
         """Find a control by exact AutomationId or exact Name only."""
 
+        accessible_names = getattr(self, "_accessible_names", EXACT_ACCESSIBLE_NAMES)
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             for root in self._iter_search_roots():
-                for query in _iter_exact_selector_queries(name):
+                for query in _iter_exact_selector_queries(name, accessible_names):
                     match = self._walk_for_selector(
                         root,
                         selector=query["value"],
@@ -232,10 +238,11 @@ class WindowsUIADriver(UIDriver):
     ) -> Any:
         """Find a control by exact selector and require it to be visibly rendered."""
 
+        accessible_names = getattr(self, "_accessible_names", EXACT_ACCESSIBLE_NAMES)
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
             for root in self._iter_search_roots():
-                for query in _iter_exact_selector_queries(name):
+                for query in _iter_exact_selector_queries(name, accessible_names):
                     match = self._walk_for_selector(
                         root,
                         selector=query["value"],
@@ -862,11 +869,14 @@ def _matches_title(window_name: str, title_pattern: str) -> bool:
         return title_pattern.lower() in window_name.lower()
 
 
-def _iter_exact_selector_queries(name: str) -> list[dict[str, str]]:
+def _iter_exact_selector_queries(
+    name: str,
+    accessible_names: dict[str, str] | None = None,
+) -> list[dict[str, str]]:
     """Build exact-match queries in AutomationId-then-Name order."""
 
     queries = [{"field": "AutomationId", "value": name}]
-    accessible_name = EXACT_ACCESSIBLE_NAMES.get(name)
+    accessible_name = (accessible_names or EXACT_ACCESSIBLE_NAMES).get(name)
     if accessible_name:
         queries.append({"field": "Name", "value": accessible_name})
     elif name:

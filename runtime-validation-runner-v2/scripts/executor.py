@@ -1189,63 +1189,95 @@ def run_scenario(
     assertion_results: list[dict[str, object]] = []
     current_index: int | None = None
     current_step: ScenarioStep | None = None
+    timeout_s = max(0.0, float(scenario.timeout_s))
+    deadline = time.monotonic() + timeout_s
 
     try:
         for index, step in enumerate(scenario.steps, start=1):
             current_index = index
             current_step = step
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
 
             if step.action == "wait":
                 step_results.append(_handle_wait(index=index, step=step))
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
                 continue
             if step.action == "launch_app":
                 step_results.append(_handle_launch_app(index=index, step=step, driver=driver))
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
                 continue
             if step.action == "wait_for_window":
                 step_results.append(_handle_wait_for_window(index=index, step=step, driver=driver))
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
                 continue
             if step.action == "wait_for_control":
                 step_results.append(_handle_wait_for_control(index=index, step=step, driver=driver))
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
                 continue
             if step.action == "wait_for_control_regex":
                 step_results.append(
                     _handle_wait_for_control_regex(index=index, step=step, driver=driver)
                 )
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
                 continue
             if step.action == "click_control":
                 step_results.append(_handle_click_control(index=index, step=step, driver=driver))
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
                 continue
             if step.action == "right_click_control":
                 step_results.append(
                     _handle_right_click_control(index=index, step=step, driver=driver)
                 )
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
                 continue
             if step.action == "right_click_control_regex":
                 step_results.append(
                     _handle_right_click_control_regex(index=index, step=step, driver=driver)
                 )
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
                 continue
             if step.action == "double_click_control":
                 step_results.append(
                     _handle_double_click_control(index=index, step=step, driver=driver)
                 )
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
                 continue
             if step.action == "set_control_value":
                 step_results.append(_handle_set_control_value(index=index, step=step, driver=driver))
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
                 continue
             if step.action == "drag_control_by_offset":
                 step_results.append(
                     _handle_drag_control_by_offset(index=index, step=step, driver=driver)
                 )
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
                 continue
             if step.action == "wheel_control":
                 step_results.append(_handle_wheel_control(index=index, step=step, driver=driver))
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
                 continue
             if step.action == "hover_control":
                 step_results.append(_handle_hover_control(index=index, step=step, driver=driver))
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
                 continue
             if step.action == "fill_login_form":
                 step_results.append(_handle_fill_login_form(index=index, step=step, driver=driver))
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
                 continue
             if step.action == "solve_captcha":
                 step_results.append(
@@ -1257,9 +1289,13 @@ def run_scenario(
                         artifacts=artifacts,
                     )
                 )
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
                 continue
             if step.action == "wait_for_page":
                 step_results.append(_handle_wait_for_page(index=index, step=step, driver=driver))
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
                 continue
             if step.action == "screenshot":
                 step_result, artifact = _handle_screenshot(
@@ -1270,6 +1306,8 @@ def run_scenario(
                 )
                 step_results.append(step_result)
                 artifacts.append(artifact)
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"scenario timeout exceeded after {timeout_s:g}s")
                 continue
             raise ValueError(f"unsupported action: {step.action}")
 
@@ -1298,14 +1336,16 @@ def run_scenario(
             except Exception:
                 pass
         if current_index is not None and current_step is not None:
-            step_results.append(
-                {
-                    "index": current_index,
-                    "action": current_step.action,
-                    "status": "failed",
-                    "error": str(exc),
-                }
-            )
+            failed_step = {
+                "index": current_index,
+                "action": current_step.action,
+                "status": "failed",
+                "error": str(exc),
+            }
+            if step_results and step_results[-1].get("index") == current_index:
+                step_results[-1] = failed_step
+            else:
+                step_results.append(failed_step)
         result = build_result_document(
             run_id=run_dir.name,
             scenario_id=scenario.scenario_id,

@@ -16,6 +16,7 @@ for skill_name in ("client-automation-testing", "client-automation-mapper", "run
     sys.path[:] = [path for path in sys.path if path != skill_path]
 sys.path.insert(0, str(SKILL_ROOT))
 from scripts.scenario_loader import load_scenario
+import scripts.run as run_module
 
 
 def test_load_scenario_success(tmp_path: Path) -> None:
@@ -104,4 +105,23 @@ def test_reference_templates_load_with_supported_actions(
     assert scenario.scenario_id == scenario_id
     assert [step.action for step in scenario.steps] == expected_actions
 
+
+def test_reference_runtime_config_loads_accessible_names() -> None:
+    config_path = SKILL_ROOT / "references" / "config" / "runtime-validation.example.yaml"
+
+    runtime_config = run_module._load_runtime_config(config_path)
+    accessible_names = run_module._read_accessible_names_config(runtime_config)
+
+    assert accessible_names["login.username.input"] == "Login username input"
+    assert accessible_names["work.main.content"] == "Work main content"
+
+
+def test_accessible_contract_documents_client_exposure_and_actions() -> None:
+    contract_path = SKILL_ROOT / "references" / "ACCESSIBLE.md"
+    contract = contract_path.read_text(encoding="utf-8")
+
+    assert "AutomationId" in contract
+    assert "accessible_names" in contract
+    assert "Supported Operations" in contract
+    assert "Supported Assertions" in contract
 

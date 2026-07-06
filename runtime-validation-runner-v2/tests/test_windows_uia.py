@@ -338,6 +338,25 @@ def test_find_visible_control_accepts_visible_match() -> None:
     assert match is visible_anchor
 
 
+def test_find_control_uses_configured_accessible_name_alias() -> None:
+    aliased_control = _FakeControl(
+        automation_id="generated-username-id",
+        name="Project Username Field",
+        control_type="EditControl",
+    )
+    root = _FakeControl(children=[aliased_control])
+    driver = WindowsUIADriver.__new__(WindowsUIADriver)
+    driver._window = root
+    driver._window_title_pattern = "ClientApp"
+    driver._process = None
+    driver._accessible_names = {"login.username.input": "Project Username Field"}
+    driver._find_window = lambda title_pattern: root
+
+    match = driver.find_control("login.username.input", timeout_s=0.01)
+
+    assert match is aliased_control
+
+
 def test_set_value_reports_exact_uia_subcall_on_value_pattern_failure() -> None:
     control = _FakeEditableControl(
         automation_id="login.username.input",
