@@ -52,6 +52,8 @@ def _help_for_command(command: str) -> str:
         return "Run a reviewed scenario against fixture proof."
     if command == "export":
         return "Export generated scenario and locator drafts from a trace."
+    if command == "review":
+        return "Promote generated scenario and locator artifacts after structured review gates."
     return f"{command} is reserved for a later implementation task."
 
 
@@ -68,6 +70,8 @@ def _handler_for_command(command: str):
         return handle_run
     if command == "export":
         return handle_export
+    if command == "review":
+        return handle_review
     return handle_not_implemented
 
 
@@ -84,6 +88,8 @@ def add_options_for_command(parser: argparse.ArgumentParser, command: str) -> No
         add_run_options(parser)
     elif command == "export":
         add_export_options(parser)
+    elif command == "review":
+        add_review_options(parser)
     else:
         add_unimplemented_options(parser)
 
@@ -142,6 +148,17 @@ def add_export_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--automation-root")
     parser.add_argument("--trace")
     parser.add_argument("--output-dir")
+    add_json_option(parser)
+
+
+def add_review_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--automation-root")
+    parser.add_argument("--scenario")
+    parser.add_argument("--locators")
+    parser.add_argument("--safety-report")
+    parser.add_argument("--trace")
+    parser.add_argument("--uniqueness-proof")
+    parser.add_argument("--reviewed-at")
     add_json_option(parser)
 
 
@@ -368,6 +385,43 @@ def handle_export(args: argparse.Namespace) -> int:
         return print_runner_error(error, as_json=args.as_json, command="export")
 
     return _print_command_success(args, "export", result)
+
+
+def handle_review(args: argparse.Namespace) -> int:
+    from rvr_v3.loader import LoadError
+    from rvr_v3.review import ReviewError, promote_review
+    from rvr_v3.validation import ValidationError
+
+    missing = [
+        name
+        for name in ("automation_root", "scenario", "locators", "safety_report", "trace", "uniqueness_proof")
+        if not getattr(args, name)
+    ]
+    if missing:
+        return _print_command_error(
+            args,
+            f"Missing required option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}",
+            status=2,
+        )
+
+    try:
+        result = promote_review(
+            automation_root=args.automation_root,
+            scenario=args.scenario,
+            locators=args.locators,
+            safety_report=args.safety_report,
+            trace=args.trace,
+            uniqueness_proof=args.uniqueness_proof,
+            reviewed_at=args.reviewed_at,
+        )
+    except ReviewError as error:
+        return _print_command_error(args, str(error), status=error.status)
+    except (LoadError, ValidationError) as error:
+        return _print_command_error(args, str(error), status=1)
+    except Exception as error:
+        return _print_command_error(args, str(error), status=1)
+
+    return _print_command_success(args, "review", result)
 
 
 def _print_command_success(args: argparse.Namespace, command: str, result: dict[str, object]) -> int:

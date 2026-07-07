@@ -760,7 +760,7 @@ created from failed or regression cleanup traces.
 - Modify: `scripts/rvr_v3/cli.py`
 - Test: `tests/test_review_gate.py`
 
-- [ ] **Step 1: Add failing review tests**
+- [x] **Step 1: Add failing review tests**
 
 Required tests:
 
@@ -778,7 +778,7 @@ test_review_with_fixture_proof_sets_release_ready_false
 test_review_with_live_proof_can_set_release_ready_true
 ```
 
-- [ ] **Step 2: Define structured artifact schemas**
+- [x] **Step 2: Define structured artifact schemas**
 
 Safety report:
 
@@ -809,7 +809,7 @@ Uniqueness proof:
 }
 ```
 
-- [ ] **Step 3: Implement review promotion**
+- [x] **Step 3: Implement review promotion**
 
 `review` must:
 
@@ -824,7 +824,28 @@ write releaseReady false for fixture proof
 write releaseReady true only for live proof
 ```
 
-- [ ] **Step 4: Verify**
+CLI surface:
+
+```text
+rvr-v3 review \
+  --automation-root <path> \
+  --scenario <path> \
+  --locators <path> \
+  --safety-report <path> \
+  --trace <path> \
+  --uniqueness-proof <path> \
+  [--reviewed-at <timestamp>] \
+  [--json]
+```
+
+`review` writes promoted scenario and locator metadata in place under the
+automation root. The scenario review stamp includes `traceHash`,
+`scenarioHash`, `locatorHash`, `proofMode`, and `reviewedAt`; the scenario hash
+uses the validation canonical payload that excludes
+`metadata.review.reviewStamp`, and the locator hash binds the full locator
+document after locator review promotion.
+
+- [x] **Step 4: Verify**
 
 Run:
 
