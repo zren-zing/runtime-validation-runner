@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+import sys
+import types
 
 import pytest
 
+from rvr_v3.bridge_client import BridgeClient, _websocket_transport_factory
 from rvr_v3.fixture_bridge import FixtureBridge
 from rvr_v3.jsonrpc import (
     ERROR_PRECONDITION_FAILED,
@@ -21,6 +24,62 @@ from rvr_v3.jsonrpc import (
     validate_request_message,
     validate_response_message,
 )
+
+
+class MemoryTransport:
+    def __init__(self, responses: list[dict[str, object] | str]) -> None:
+        self.responses = responses
+        self.sent: list[str] = []
+        self.closed = False
+
+    async def send(self, message: str) -> None:
+        self.sent.append(message)
+
+    async def recv(self) -> str:
+        response = self.responses.pop(0)
+        if isinstance(response, str):
+            return response
+        return json.dumps(response)
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class RaisingTransport(MemoryTransport):
+    def __init__(self, *, recv_error: Exception | None = None, close_error: Exception | None = None) -> None:
+        super().__init__([])
+        self.recv_error = recv_error
+        self.close_error = close_error
+
+    async def recv(self) -> str:
+        if self.recv_error is not None:
+            raise self.recv_error
+        return await super().recv()
+
+    async def close(self) -> None:
+        self.closed = True
+        if self.close_error is not None:
+            raise self.close_error
+
+
+class MemoryTransportFactory:
+    def __init__(self, responses: list[dict[str, object] | str]) -> None:
+        self.responses = responses
+        self.calls: list[dict[str, object]] = []
+        self.transport: MemoryTransport | None = None
+
+    async def __call__(self, url: str, headers: dict[str, str]) -> MemoryTransport:
+        self.calls.append({"url": url, "headers": headers})
+        self.transport = MemoryTransport(self.responses)
+        return self.transport
+
+
+class StaticTransportFactory:
+    def __init__(self, transport: MemoryTransport) -> None:
+        self.transport = transport
+
+    async def __call__(self, url: str, headers: dict[str, str]) -> MemoryTransport:
+        return self.transport
 
 
 def fixture_payload() -> dict[str, object]:
@@ -538,3 +597,412 @@ def test_fixture_rejects_disallowed_action_for_role() -> None:
     assert exc_info.value.code == ERROR_UNSUPPORTED_ACTION
     assert "type" in exc_info.value.message
     assert "button" in exc_info.value.message
+
+
+@pytest.mark.parametrize(
+    "url",
+    (
+        "ws://localhost:19001",
+        "ws://127.0.0.2:19001",
+        "ws://0.0.0.0:19001",
+        "wss://127.0.0.1:19001",
+        "ws://user@127.0.0.1:19001",
+        "ws://127.0.0.1:19001/",
+        "ws://127.0.0.1:19001/bridge",
+        "ws://127.0.0.1:19001?debug=true",
+        "ws://127.0.0.1:19001#bridge",
+    ),
+)
+def test_bridge_client_rejects_non_loopback_url(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    monkeypatch.setenv("RVR_BRIDGE_TOKEN", "token-1")
+
+    with pytest.raises(JsonRpcError) as exc_info:
+        BridgeClient(
+            url,
+            token_env="RVR_BRIDGE_TOKEN",
+            bridge_session_id="session-1",
+            window_binding="window-1",
+            transport_factory=MemoryTransportFactory([]),
+        )
+
+    assert exc_info.value.code == ERROR_SECURITY_DENIED
+    assert "loopback" in exc_info.value.message
+
+
+def test_bridge_client_requires_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("RVR_BRIDGE_TOKEN", raising=False)
+
+    with pytest.raises(JsonRpcError) as exc_info:
+        BridgeClient(
+            "ws://127.0.0.1:19001",
+            token_env="RVR_BRIDGE_TOKEN",
+            bridge_session_id="session-1",
+            window_binding="window-1",
+            transport_factory=MemoryTransportFactory([]),
+        )
+
+    assert exc_info.value.code == ERROR_SECURITY_DENIED
+    assert "token" in exc_info.value.message
+
+
+@pytest.mark.asyncio
+async def test_bridge_client_sends_authorization_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RVR_BRIDGE_TOKEN", "token-1")
+    factory = MemoryTransportFactory([
+        make_success("req-1", {"bridgeSessionId": "session-1", "windowBinding": "window-1", "ok": True}),
+    ])
+    client = BridgeClient(
+        "ws://127.0.0.1:19001",
+        token_env="RVR_BRIDGE_TOKEN",
+        bridge_session_id="session-1",
+        window_binding="window-1",
+        transport_factory=factory,
+    )
+
+    await client.call("rvr.click", {"target": {"testId": "login.submit"}}, request_id="req-1")
+
+    assert factory.calls == [
+        {
+            "url": "ws://127.0.0.1:19001",
+            "headers": {"Authorization": "Bearer token-1"},
+        }
+    ]
+    assert factory.transport is not None
+    sent = json.loads(factory.transport.sent[0])
+    assert sent["params"]["bridgeSessionId"] == "session-1"
+    assert sent["params"]["windowBinding"] == "window-1"
+    assert factory.transport.closed is True
+
+
+@pytest.mark.asyncio
+async def test_bridge_client_rejects_error_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RVR_BRIDGE_TOKEN", "token-1")
+    client = BridgeClient(
+        "ws://[::1]:19001",
+        token_env="RVR_BRIDGE_TOKEN",
+        bridge_session_id="session-1",
+        window_binding="window-1",
+        transport_factory=MemoryTransportFactory([
+            make_error("req-1", ERROR_PRECONDITION_FAILED, "Target disabled", {"target": "login.submit"}),
+        ]),
+    )
+
+    with pytest.raises(JsonRpcError) as exc_info:
+        await client.call("rvr.click", {"target": {"testId": "login.submit"}}, request_id="req-1")
+
+    assert exc_info.value.code == ERROR_PRECONDITION_FAILED
+    assert exc_info.value.message == "Target disabled"
+    assert exc_info.value.data == {"target": "login.submit"}
+
+
+@pytest.mark.asyncio
+async def test_bridge_client_preserves_jsonrpc_request_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RVR_BRIDGE_TOKEN", "token-1")
+    factory = MemoryTransportFactory([
+        make_success(
+            "client-request-7",
+            {"bridgeSessionId": "session-1", "windowBinding": "window-1", "ok": True},
+        ),
+    ])
+    client = BridgeClient(
+        "ws://127.0.0.1:19001",
+        token_env="RVR_BRIDGE_TOKEN",
+        bridge_session_id="session-1",
+        window_binding="window-1",
+        transport_factory=factory,
+    )
+
+    result = await client.call("rvr.state", request_id="client-request-7")
+
+    assert result["ok"] is True
+    assert factory.transport is not None
+    sent = json.loads(factory.transport.sent[0])
+    assert sent["id"] == "client-request-7"
+    assert factory.transport.closed is True
+
+
+@pytest.mark.asyncio
+async def test_bridge_client_action_methods_match_bridge_backend_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RVR_BRIDGE_TOKEN", "token-1")
+    factory = MemoryTransportFactory([
+        make_success(1, {"bridgeSessionId": "session-1", "windowBinding": "window-1", "currentPage": "login"}),
+    ])
+    client = BridgeClient(
+        "ws://127.0.0.1:19001",
+        token_env="RVR_BRIDGE_TOKEN",
+        bridge_session_id="session-1",
+        window_binding="window-1",
+        transport_factory=factory,
+    )
+
+    result = await client.click({"testId": "login.submit"})
+
+    assert result["currentPage"] == "login"
+    assert factory.transport is not None
+    sent = json.loads(factory.transport.sent[0])
+    assert sent["method"] == "rvr.click"
+    assert sent["params"] == {
+        "locator": {"testId": "login.submit"},
+        "bridgeSessionId": "session-1",
+        "windowBinding": "window-1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_bridge_client_rejects_mismatched_response_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RVR_BRIDGE_TOKEN", "token-1")
+    factory = MemoryTransportFactory([
+        make_success("other-request", {"ok": True}),
+    ])
+    client = BridgeClient(
+        "ws://127.0.0.1:19001",
+        token_env="RVR_BRIDGE_TOKEN",
+        bridge_session_id="session-1",
+        window_binding="window-1",
+        transport_factory=factory,
+    )
+
+    with pytest.raises(JsonRpcError) as exc_info:
+        await client.call("rvr.state", request_id="client-request-7")
+
+    assert exc_info.value.code == ERROR_INVALID_REQUEST
+    assert "id" in exc_info.value.message
+    assert factory.transport is not None
+    assert factory.transport.closed is True
+
+
+@pytest.mark.parametrize(
+    "response",
+    (
+        "not-json",
+        {"jsonrpc": "2.0", "result": {"ok": True}},
+        {
+            "jsonrpc": "2.0",
+            "id": "req-1",
+            "result": {"ok": True},
+            "error": {"code": ERROR_INVALID_REQUEST, "message": "Invalid Request"},
+        },
+        {"jsonrpc": "2.0", "id": "req-1", "error": {"code": "bad", "message": "Invalid Request"}},
+    ),
+)
+@pytest.mark.asyncio
+async def test_bridge_client_rejects_malformed_response(
+    monkeypatch: pytest.MonkeyPatch,
+    response: dict[str, object] | str,
+) -> None:
+    monkeypatch.setenv("RVR_BRIDGE_TOKEN", "token-1")
+    factory = MemoryTransportFactory([response])
+    client = BridgeClient(
+        "ws://127.0.0.1:19001",
+        token_env="RVR_BRIDGE_TOKEN",
+        bridge_session_id="session-1",
+        window_binding="window-1",
+        transport_factory=factory,
+    )
+
+    with pytest.raises(JsonRpcError) as exc_info:
+        await client.call("rvr.state", request_id="req-1")
+
+    assert exc_info.value.code == ERROR_INVALID_REQUEST
+    assert factory.transport is not None
+    assert factory.transport.closed is True
+
+
+@pytest.mark.asyncio
+async def test_bridge_client_rejects_stale_session_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RVR_BRIDGE_TOKEN", "token-1")
+    client = BridgeClient(
+        "ws://127.0.0.1:19001",
+        token_env="RVR_BRIDGE_TOKEN",
+        bridge_session_id="session-1",
+        window_binding="window-1",
+        transport_factory=MemoryTransportFactory([
+            make_error(
+                "req-1",
+                ERROR_SECURITY_DENIED,
+                "Stale bridge session",
+                {"bridgeSessionId": "session-2"},
+            ),
+        ]),
+    )
+
+    with pytest.raises(JsonRpcError) as exc_info:
+        await client.call("rvr.click", {"target": {"testId": "login.submit"}}, request_id="req-1")
+
+    assert exc_info.value.code == ERROR_SECURITY_DENIED
+    assert "session" in exc_info.value.message
+
+
+@pytest.mark.asyncio
+async def test_bridge_client_rejects_stale_session_id_in_success_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RVR_BRIDGE_TOKEN", "token-1")
+    client = BridgeClient(
+        "ws://127.0.0.1:19001",
+        token_env="RVR_BRIDGE_TOKEN",
+        bridge_session_id="session-1",
+        window_binding="window-1",
+        transport_factory=MemoryTransportFactory([
+            make_success("req-1", {"bridgeSessionId": "session-2", "windowBinding": "window-1"}),
+        ]),
+    )
+
+    with pytest.raises(JsonRpcError) as exc_info:
+        await client.call("rvr.state", request_id="req-1")
+
+    assert exc_info.value.code == ERROR_SECURITY_DENIED
+    assert "session" in exc_info.value.message
+
+
+@pytest.mark.asyncio
+async def test_bridge_client_rejects_wrong_window_binding(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RVR_BRIDGE_TOKEN", "token-1")
+    client = BridgeClient(
+        "ws://127.0.0.1:19001",
+        token_env="RVR_BRIDGE_TOKEN",
+        bridge_session_id="session-1",
+        window_binding="window-1",
+        transport_factory=MemoryTransportFactory([
+            make_error(
+                "req-1",
+                ERROR_SECURITY_DENIED,
+                "Wrong window binding",
+                {"windowBinding": "window-2"},
+            ),
+        ]),
+    )
+
+    with pytest.raises(JsonRpcError) as exc_info:
+        await client.call("rvr.click", {"target": {"testId": "login.submit"}}, request_id="req-1")
+
+    assert exc_info.value.code == ERROR_SECURITY_DENIED
+    assert "window" in exc_info.value.message
+
+
+@pytest.mark.asyncio
+async def test_bridge_client_rejects_missing_binding_evidence_in_state_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RVR_BRIDGE_TOKEN", "token-1")
+    client = BridgeClient(
+        "ws://127.0.0.1:19001",
+        token_env="RVR_BRIDGE_TOKEN",
+        bridge_session_id="session-1",
+        window_binding="window-1",
+        transport_factory=MemoryTransportFactory([
+            make_success("req-1", {"currentPage": "login"}),
+        ]),
+    )
+
+    with pytest.raises(JsonRpcError) as exc_info:
+        await client.call("rvr.state", request_id="req-1")
+
+    assert exc_info.value.code == ERROR_SECURITY_DENIED
+    assert "session" in exc_info.value.message
+
+
+@pytest.mark.asyncio
+async def test_bridge_client_accepts_active_window_as_binding_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RVR_BRIDGE_TOKEN", "token-1")
+    client = BridgeClient(
+        "ws://127.0.0.1:19001",
+        token_env="RVR_BRIDGE_TOKEN",
+        bridge_session_id="session-1",
+        window_binding="window-1",
+        transport_factory=MemoryTransportFactory([
+            make_success("req-1", {"bridgeSessionId": "session-1", "activeWindow": "window-1"}),
+        ]),
+    )
+
+    result = await client.call("rvr.state", request_id="req-1")
+
+    assert result["activeWindow"] == "window-1"
+
+
+@pytest.mark.asyncio
+async def test_bridge_client_rejects_wrong_window_binding_in_success_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RVR_BRIDGE_TOKEN", "token-1")
+    client = BridgeClient(
+        "ws://127.0.0.1:19001",
+        token_env="RVR_BRIDGE_TOKEN",
+        bridge_session_id="session-1",
+        window_binding="window-1",
+        transport_factory=MemoryTransportFactory([
+            make_success("req-1", {"bridgeSessionId": "session-1", "windowBinding": "window-2"}),
+        ]),
+    )
+
+    with pytest.raises(JsonRpcError) as exc_info:
+        await client.call("rvr.state", request_id="req-1")
+
+    assert exc_info.value.code == ERROR_SECURITY_DENIED
+    assert "window" in exc_info.value.message
+
+
+@pytest.mark.asyncio
+async def test_bridge_client_normalizes_transport_recv_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RVR_BRIDGE_TOKEN", "token-1")
+    transport = RaisingTransport(recv_error=EOFError("closed"))
+    client = BridgeClient(
+        "ws://127.0.0.1:19001",
+        token_env="RVR_BRIDGE_TOKEN",
+        bridge_session_id="session-1",
+        window_binding="window-1",
+        transport_factory=StaticTransportFactory(transport),
+    )
+
+    with pytest.raises(JsonRpcError) as exc_info:
+        await client.call("rvr.state", request_id="req-1")
+
+    assert exc_info.value.code == ERROR_INVALID_REQUEST
+    assert "transport" in exc_info.value.message
+    assert transport.closed is True
+
+
+@pytest.mark.asyncio
+async def test_bridge_client_close_failure_does_not_mask_protocol_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RVR_BRIDGE_TOKEN", "token-1")
+    transport = RaisingTransport(close_error=RuntimeError("close failed"))
+    transport.responses = ["not-json"]
+    client = BridgeClient(
+        "ws://127.0.0.1:19001",
+        token_env="RVR_BRIDGE_TOKEN",
+        bridge_session_id="session-1",
+        window_binding="window-1",
+        transport_factory=StaticTransportFactory(transport),
+    )
+
+    with pytest.raises(JsonRpcError) as exc_info:
+        await client.call("rvr.state", request_id="req-1")
+
+    assert exc_info.value.code == ERROR_INVALID_REQUEST
+    assert "valid JSON" in exc_info.value.message
+    assert transport.closed is True
+
+
+@pytest.mark.asyncio
+async def test_bridge_client_websocket_factory_disables_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, object]] = []
+    transport = MemoryTransport([])
+
+    async def connect(
+        uri: str,
+        *,
+        additional_headers: dict[str, str] | None = None,
+        proxy: str | None = "",
+    ) -> MemoryTransport:
+        calls.append({"uri": uri, "additional_headers": additional_headers, "proxy": proxy})
+        return transport
+
+    fake_websockets = types.SimpleNamespace(connect=connect)
+    monkeypatch.setitem(sys.modules, "websockets", fake_websockets)
+
+    result = await _websocket_transport_factory("ws://127.0.0.1:19001", {"Authorization": "Bearer token-1"})
+
+    assert result is transport
+    assert calls == [
+        {
+            "uri": "ws://127.0.0.1:19001",
+            "additional_headers": {"Authorization": "Bearer token-1"},
+            "proxy": None,
+        }
+    ]

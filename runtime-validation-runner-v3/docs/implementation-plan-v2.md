@@ -862,7 +862,7 @@ Expected: tests pass.
 - Create: `scripts/rvr_v3/bridge_client.py`
 - Test: `tests/test_jsonrpc_and_fixture_bridge.py`
 
-- [ ] **Step 1: Add failing live client tests**
+- [x] **Step 1: Add failing live client tests**
 
 Required tests:
 
@@ -876,7 +876,7 @@ test_bridge_client_rejects_stale_session_id
 test_bridge_client_rejects_wrong_window_binding
 ```
 
-- [ ] **Step 2: Implement async bridge client**
+- [x] **Step 2: Implement async bridge client**
 
 Requirements:
 
@@ -889,7 +889,7 @@ include bridgeSessionId and windowBinding in action params
 raise stable errors for JSON-RPC error responses
 ```
 
-- [ ] **Step 3: Verify**
+- [x] **Step 3: Verify**
 
 Run:
 
@@ -899,6 +899,17 @@ python -m pytest tests/test_jsonrpc_and_fixture_bridge.py -q
 ```
 
 Expected: tests pass.
+
+Task 10 implementation note: completed with TDD. The initial verification run
+failed during collection because `rvr_v3.bridge_client` did not exist. The
+implemented async client uses an injected transport factory for tests, restricts
+URLs to `ws://127.0.0.1:<port>` or `ws://[::1]:<port>`, rejects `localhost`
+and non-bare URL forms, requires a token from `token_env`, sends
+`Authorization: Bearer <token>`, includes `bridgeSessionId` and
+`windowBinding` in JSON-RPC params, validates response IDs and malformed
+responses, closes transports after each call, and maps JSON-RPC error responses
+to stable `JsonRpcError` instances. Final verification passed with 65 tests in
+`tests/test_jsonrpc_and_fixture_bridge.py`.
 
 ## Task 11: Release Gate And Fixture/Live Split
 

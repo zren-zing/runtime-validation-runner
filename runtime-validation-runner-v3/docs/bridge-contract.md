@@ -24,6 +24,9 @@ find
 property
 click
 type
+focus
+select
+toggle
 wait
 screenshot
 logs
@@ -43,6 +46,7 @@ Requirements:
 - Support bridge-originated event messages later for logs or state changes.
 
 The protocol uses JSON-RPC 2.0.
+Command methods use the `rvr.` namespace.
 
 Request:
 
@@ -50,8 +54,11 @@ Request:
 {
   "jsonrpc": "2.0",
   "id": "req-001",
-  "method": "state",
-  "params": {}
+  "method": "rvr.state",
+  "params": {
+    "bridgeSessionId": "<session-id>",
+    "windowBinding": "<window-id>"
+  }
 }
 ```
 
@@ -62,6 +69,8 @@ Success response:
   "jsonrpc": "2.0",
   "id": "req-001",
   "result": {
+    "bridgeSessionId": "<session-id>",
+    "windowBinding": "<window-id>",
     "currentPage": "page.login"
   }
 }
@@ -77,6 +86,8 @@ Error response:
     "code": -32010,
     "message": "Target not found",
     "data": {
+      "bridgeSessionId": "<session-id>",
+      "windowBinding": "<window-id>",
       "target": {"testId": "login.submit"},
       "page": "page.login"
     }
@@ -119,7 +130,7 @@ Required fields:
 {
   "appId": "<app-id>",
   "bridgeSessionId": "<session-id>",
-  "activeWindow": "<window-id>",
+  "windowBinding": "<window-id>",
   "currentPage": "page.login",
   "route": "/login",
   "loading": false
@@ -127,6 +138,7 @@ Required fields:
 ```
 
 `currentPage` should be stable and should not depend on translated UI text.
+`activeWindow` may be returned as a compatibility alias for `windowBinding`.
 
 ## Tree
 
