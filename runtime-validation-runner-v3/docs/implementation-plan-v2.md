@@ -707,7 +707,7 @@ with 20 Task 7 tests and 144 full v3 tests.
 - Modify: `scripts/rvr_v3/cli.py`
 - Test: `tests/test_explore_run_export.py`
 
-- [ ] **Step 1: Add failing export tests**
+- [x] **Step 1: Add failing export tests**
 
 Required tests:
 
@@ -719,7 +719,7 @@ test_export_references_restricted_evidence_without_embedding_raw_content
 test_export_preserves_proof_mode_and_trace_hash
 ```
 
-- [ ] **Step 2: Implement export**
+- [x] **Step 2: Implement export**
 
 `export` must write:
 
@@ -731,7 +731,7 @@ export manifest JSON with trace hash and evidence references
 
 All generated review states are `generated`.
 
-- [ ] **Step 3: Verify**
+- [x] **Step 3: Verify**
 
 Run:
 
@@ -741,6 +741,17 @@ python -m pytest tests/test_explore_run_export.py -q
 ```
 
 Expected: tests pass.
+
+Task 8 implementation note: completed with subagent-driven implementation,
+spec-compliance review, and code-quality review. `export` now consumes
+successful generated exploration traces and writes `generated-scenario.yaml`,
+`generated-locators.yaml`, and `export-manifest.json` under an automation-root
+bounded output directory. Generated scenario and locator review states remain
+`generated`; action reasons, postconditions, proof mode, trace hash, and
+evidence references are preserved. Restricted evidence is referenced by
+relative path/hash only and is never read or embedded. Export rejects failed
+traces and non-authoring cleanup/run actions so generated drafts cannot be
+created from failed or regression cleanup traces.
 
 ## Task 9: Structured Review Gate
 

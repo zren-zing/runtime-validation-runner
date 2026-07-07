@@ -50,6 +50,8 @@ def _help_for_command(command: str) -> str:
         return "Explore one deterministic fixture-planned action."
     if command == "run":
         return "Run a reviewed scenario against fixture proof."
+    if command == "export":
+        return "Export generated scenario and locator drafts from a trace."
     return f"{command} is reserved for a later implementation task."
 
 
@@ -64,6 +66,8 @@ def _handler_for_command(command: str):
         return handle_explore
     if command == "run":
         return handle_run
+    if command == "export":
+        return handle_export
     return handle_not_implemented
 
 
@@ -78,6 +82,8 @@ def add_options_for_command(parser: argparse.ArgumentParser, command: str) -> No
         add_explore_options(parser)
     elif command == "run":
         add_run_options(parser)
+    elif command == "export":
+        add_export_options(parser)
     else:
         add_unimplemented_options(parser)
 
@@ -129,6 +135,13 @@ def add_run_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--output-dir")
     parser.add_argument("--fixture")
     parser.add_argument("--proof-mode", choices=("fixture",), default="fixture")
+    add_json_option(parser)
+
+
+def add_export_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--automation-root")
+    parser.add_argument("--trace")
+    parser.add_argument("--output-dir")
     add_json_option(parser)
 
 
@@ -325,6 +338,36 @@ def handle_run(args: argparse.Namespace) -> int:
         return print_runner_error(error, as_json=args.as_json, command="run")
 
     return _print_command_success(args, "run", result)
+
+
+def handle_export(args: argparse.Namespace) -> int:
+    from rvr_v3.export import ExportError, export_drafts
+    from rvr_v3.runner import print_runner_error
+
+    missing = [
+        name
+        for name in ("automation_root", "trace", "output_dir")
+        if not getattr(args, name)
+    ]
+    if missing:
+        return _print_command_error(
+            args,
+            f"Missing required option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}",
+            status=2,
+        )
+
+    try:
+        result = export_drafts(
+            automation_root=args.automation_root,
+            trace=args.trace,
+            output_dir=args.output_dir,
+        )
+    except ExportError as error:
+        return _print_command_error(args, str(error), status=error.status)
+    except Exception as error:
+        return print_runner_error(error, as_json=args.as_json, command="export")
+
+    return _print_command_success(args, "export", result)
 
 
 def _print_command_success(args: argparse.Namespace, command: str, result: dict[str, object]) -> int:

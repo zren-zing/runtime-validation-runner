@@ -162,10 +162,11 @@ def explore(
     step = steps[0]
     _validate_executable_step(step)
     locator = _locator_for_target(locator_set.raw, str(step["target"]))
+    before = len(backend.actions)
     backend.find(locator)
     _dispatch(backend, str(step["action"]), locator)
     _apply_observed_transition(observed, locator, str(step["action"]))
-    entries.extend(backend.actions)
+    _append_action_entries(entries, backend.actions[before:], step)
     entries.append(_observe_entry(backend, observed))
 
     postcondition = _postcondition_from_step(step, locator_set.raw)
@@ -359,7 +360,7 @@ def _execute_scenario_step(
     backend.find(locator)
     _dispatch(backend, str(step["action"]), locator)
     _apply_observed_transition(observed, locator, str(step["action"]))
-    entries.extend(backend.actions[before:])
+    _append_action_entries(entries, backend.actions[before:], step)
     postcondition = _postcondition_from_step(step, locators)
     if postcondition is not None:
         _verify_postcondition(backend, observed, postcondition, entries)
@@ -446,7 +447,7 @@ def _verify_postcondition(
     property_name = str(condition["property"])
     _validate_supported_property(property_name)
     wait_condition = {
-        "target": target,
+        "target": condition.get("targetName", target),
         "property": property_name,
         "equals": condition.get("equals"),
     }
@@ -454,6 +455,20 @@ def _verify_postcondition(
     if actual != condition.get("equals"):
         raise RunnerError("Postcondition not satisfied", status=1)
     entries.append({"action": "wait", "condition": wait_condition})
+
+
+def _append_action_entries(
+    entries: list[dict[str, Any]],
+    actions: list[dict[str, Any]],
+    step: dict[str, Any],
+) -> None:
+    for action in actions:
+        entry = deepcopy(action)
+        if isinstance(step.get("reason"), str):
+            entry["reason"] = step["reason"]
+        if isinstance(step.get("postcondition"), dict):
+            entry["postcondition"] = deepcopy(step["postcondition"])
+        entries.append(entry)
 
 
 def _cleanup_assertion_from_step(

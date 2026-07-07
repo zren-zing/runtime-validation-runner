@@ -322,7 +322,14 @@ def test_explore_executes_one_planned_step_at_a_time(tmp_path: Path) -> None:
 
     trace = read_json(latest_run(output_dir) / "trace.json")
     assert [entry["action"] for entry in trace["entries"]] == ["observe", "focus", "observe", "wait"]
-    assert trace["entries"][1] == {"action": "focus", "target": "login.username"}
+    assert trace["entries"][1]["action"] == "focus"
+    assert trace["entries"][1]["target"] == "login.username"
+    assert trace["entries"][1]["reason"] == "Focus username input before login entry."
+    assert trace["entries"][1]["postcondition"] == {
+        "target": "login.username",
+        "property": "focused",
+        "equals": True,
+    }
     assert trace["entries"][-1]["condition"]["property"] == "focused"
 
 
@@ -474,8 +481,20 @@ def test_run_executes_reviewed_scenario_steps(tmp_path: Path) -> None:
     trace = read_json(latest_run(output_dir) / "trace.json")
     assert trace["status"] == "passed"
     assert [entry["action"] for entry in trace["entries"]] == ["focus", "wait", "click", "wait"]
-    assert trace["entries"][0] == {"action": "focus", "target": "login.username"}
-    assert trace["entries"][2] == {"action": "click", "target": "login.submit"}
+    assert trace["entries"][0]["action"] == "focus"
+    assert trace["entries"][0]["target"] == "login.username"
+    assert trace["entries"][0]["postcondition"] == {
+        "target": "login.username",
+        "property": "focused",
+        "equals": True,
+    }
+    assert trace["entries"][2]["action"] == "click"
+    assert trace["entries"][2]["target"] == "login.submit"
+    assert trace["entries"][2]["postcondition"] == {
+        "target": "page.home",
+        "property": "visible",
+        "equals": True,
+    }
 
 
 def test_run_fails_when_step_postcondition_not_observed(tmp_path: Path) -> None:
@@ -912,3 +931,279 @@ def test_run_help_only_advertises_fixture_proof_mode(capsys) -> None:  # type: i
     output = capsys.readouterr().out
     assert "--proof-mode {fixture}" in output
     assert "live" not in output
+
+
+def trace_hash(path: Path) -> str:
+    return f"sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}"
+
+
+def run_export(root: Path, trace: Path, output_dir: Path) -> int:
+    try:
+        return main(
+            [
+                "export",
+                "--automation-root",
+                str(root),
+                "--trace",
+                str(trace.relative_to(root)),
+                "--output-dir",
+                str(output_dir.relative_to(root)),
+            ]
+        )
+    except SystemExit as error:
+        return int(error.code) if isinstance(error.code, int) else 1
+
+
+def run_export_args(args: list[str]) -> int:
+    try:
+        return main(args)
+    except SystemExit as error:
+        return int(error.code) if isinstance(error.code, int) else 1
+
+
+def export_paths(output_dir: Path) -> tuple[Path, Path, Path]:
+    return (
+        output_dir / "generated-scenario.yaml",
+        output_dir / "generated-locators.yaml",
+        output_dir / "export-manifest.json",
+    )
+
+
+def write_export_trace(
+    root: Path,
+    *,
+    entries: list[dict[str, object]] | None = None,
+    artifact_hashes: dict[str, str] | None = None,
+    proof_mode: str = "fixture",
+    scenario_id: str = "generated:focus username",
+    status: str = "passed",
+) -> Path:
+    run_dir = root / "build" / "rvr-v3" / "run-for-export"
+    hashes = artifact_hashes or {"sanitized/state.json": "sha256:sanitized-state"}
+    for artifact_path in hashes:
+        artifact = run_dir / artifact_path
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        if not artifact.exists():
+            artifact.write_text("sanitized-reference-only", encoding="utf-8")
+    trace = {
+        "apiVersion": "runtime-validation-runner-v3/v1",
+        "kind": "ActionTrace",
+        "runId": "run-for-export",
+        "scenarioId": scenario_id,
+        "status": status,
+        "proofMode": proof_mode,
+        "entries": entries
+        if entries is not None
+        else [
+            {
+                "action": "focus",
+                "target": "login.username",
+                "reason": "Focus username input before login entry.",
+                "postcondition": {
+                    "target": "login.username",
+                    "property": "focused",
+                    "equals": True,
+                },
+            },
+            {
+                "action": "wait",
+                "condition": {
+                    "target": "login.username",
+                    "property": "focused",
+                    "equals": True,
+                },
+            },
+        ],
+        "artifactHashes": hashes,
+    }
+    return write_json(run_dir / "trace.json", trace)
+
+
+def test_export_preserves_action_reason_and_postcondition(tmp_path: Path) -> None:
+    root = tmp_path / "automation"
+    trace = write_export_trace(root)
+    output_dir = root / "generated"
+
+    assert run_export(root, trace, output_dir) == 0
+
+    scenario_path, _locators_path, _manifest_path = export_paths(output_dir)
+    scenario = yaml.safe_load(scenario_path.read_text(encoding="utf-8"))
+    assert scenario["steps"] == [
+        {
+            "action": "focus",
+            "target": "login.username",
+            "reason": "Focus username input before login entry.",
+            "postcondition": {
+                "target": "login.username",
+                "property": "focused",
+                "equals": True,
+            },
+        }
+    ]
+
+
+def test_export_consumes_explore_trace_with_logical_postcondition(tmp_path: Path) -> None:
+    root, _scenario, locators, _runtime, fixture, output_dir = arrange_root(tmp_path)
+    export_dir = root / "generated"
+
+    assert run_explore(root, locators, fixture, output_dir, goal="focus username") == 0
+    trace = latest_run(output_dir) / "trace.json"
+
+    assert run_export(root, trace, export_dir) == 0
+
+    scenario_path, locators_path, _manifest_path = export_paths(export_dir)
+    scenario = yaml.safe_load(scenario_path.read_text(encoding="utf-8"))
+    locators_doc = yaml.safe_load(locators_path.read_text(encoding="utf-8"))
+    assert scenario["steps"] == [
+        {
+            "action": "focus",
+            "target": "login.username",
+            "reason": "Focus username input before login entry.",
+            "postcondition": {
+                "target": "login.username",
+                "property": "focused",
+                "equals": True,
+            },
+        }
+    ]
+    assert locators_doc["locators"]["login.username"]["bridge"]["testId"] == "login.username"
+
+
+def test_export_writes_generated_scenario(tmp_path: Path) -> None:
+    root = tmp_path / "automation"
+    trace = write_export_trace(root)
+    output_dir = root / "generated"
+
+    assert run_export(root, trace, output_dir) == 0
+
+    scenario_path, _locators_path, _manifest_path = export_paths(output_dir)
+    scenario = yaml.safe_load(scenario_path.read_text(encoding="utf-8"))
+    assert scenario["apiVersion"] == "runtime-validation-runner-v3/v1"
+    assert scenario["kind"] == "Scenario"
+    assert scenario["metadata"]["id"] == "generated:focus username"
+    assert scenario["metadata"]["review"] == {"state": "generated", "reviewer": "generator"}
+    assert scenario["metadata"]["proofMode"] == "fixture"
+    assert scenario["metadata"]["traceHash"] == trace_hash(trace)
+
+
+def test_export_writes_generated_locator_suggestions(tmp_path: Path) -> None:
+    root = tmp_path / "automation"
+    trace = write_export_trace(
+        root,
+        entries=[
+            {"action": "click", "target": "login.submit"},
+            {
+                "action": "wait",
+                "condition": {
+                    "target": "page.home",
+                    "property": "visible",
+                    "equals": True,
+                },
+            },
+        ],
+    )
+    output_dir = root / "generated"
+
+    assert run_export(root, trace, output_dir) == 0
+
+    _scenario_path, locators_path, _manifest_path = export_paths(output_dir)
+    locators = yaml.safe_load(locators_path.read_text(encoding="utf-8"))
+    assert locators["apiVersion"] == "runtime-validation-runner-v3/v1"
+    assert locators["kind"] == "LocatorSet"
+    assert locators["locators"]["login.submit"]["bridge"] == {
+        "testId": "login.submit",
+        "review": {"state": "generated", "reviewer": "generator"},
+    }
+    assert locators["locators"]["page.home"]["bridge"]["review"]["state"] == "generated"
+
+
+def test_export_references_restricted_evidence_without_embedding_raw_content(tmp_path: Path) -> None:
+    root = tmp_path / "automation"
+    restricted = root / "build" / "rvr-v3" / "run-for-export" / "restricted" / "tree.json"
+    restricted.parent.mkdir(parents=True, exist_ok=True)
+    restricted.write_text("raw-token-should-not-export", encoding="utf-8")
+    trace = write_export_trace(
+        root,
+        artifact_hashes={
+            "sanitized/state.json": "sha256:sanitized-state",
+            "restricted/tree.json": "sha256:restricted-tree",
+        },
+    )
+    (root / "build" / "rvr-v3" / "run-for-export" / "sanitized" / "state.json").unlink()
+    restricted.unlink()
+    output_dir = root / "generated"
+
+    assert run_export(root, trace, output_dir) == 0
+
+    scenario_path, locators_path, manifest_path = export_paths(output_dir)
+    combined_export = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in (scenario_path, locators_path, manifest_path)
+    )
+    manifest = read_json(manifest_path)
+    assert "raw-token-should-not-export" not in combined_export
+    assert manifest["evidenceReferences"] == [
+        {"path": "sanitized/state.json", "hash": "sha256:sanitized-state", "restricted": False},
+        {"path": "restricted/tree.json", "hash": "sha256:restricted-tree", "restricted": True},
+    ]
+
+
+def test_export_preserves_proof_mode_and_trace_hash(tmp_path: Path) -> None:
+    root = tmp_path / "automation"
+    trace = write_export_trace(root, proof_mode="live")
+    output_dir = root / "generated"
+
+    assert run_export(root, trace, output_dir) == 0
+
+    scenario_path, _locators_path, manifest_path = export_paths(output_dir)
+    scenario = yaml.safe_load(scenario_path.read_text(encoding="utf-8"))
+    manifest = read_json(manifest_path)
+    expected_hash = trace_hash(trace)
+    assert manifest["proofMode"] == "live"
+    assert manifest["traceHash"] == expected_hash
+    assert scenario["metadata"]["proofMode"] == "live"
+    assert scenario["metadata"]["traceHash"] == expected_hash
+
+
+def test_export_rejects_trace_path_outside_automation_root(tmp_path: Path) -> None:
+    root = tmp_path / "automation"
+    outside_trace = write_export_trace(tmp_path / "outside")
+
+    assert run_export_args(
+        [
+            "export",
+            "--automation-root",
+            str(root),
+            "--trace",
+            str(outside_trace),
+            "--output-dir",
+            "generated",
+        ]
+    ) == 1
+
+
+def test_export_rejects_failed_trace(tmp_path: Path) -> None:
+    root = tmp_path / "automation"
+    trace = write_export_trace(root, status="failed")
+
+    assert run_export(root, trace, root / "generated") == 2
+    assert not (root / "generated" / "generated-scenario.yaml").exists()
+
+
+def test_export_rejects_run_trace_cleanup_actions(tmp_path: Path) -> None:
+    root = tmp_path / "automation"
+    trace = write_export_trace(
+        root,
+        scenario_id="generated:run replay",
+        entries=[
+            {"action": "click", "target": "login.submit"},
+            {
+                "action": "wait",
+                "condition": {"target": "page.home", "property": "visible", "equals": True},
+            },
+            {"action": "delete_if_exists", "target": "login.username", "notFoundOk": True},
+        ],
+    )
+
+    assert run_export(root, trace, root / "generated") == 2
+    assert not (root / "generated" / "generated-scenario.yaml").exists()
