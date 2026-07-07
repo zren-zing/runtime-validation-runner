@@ -374,7 +374,7 @@ reported `RESILIENT` for the accepted Task 3 policy surface.
 - Create: `scripts/rvr_v3/fixture_bridge.py`
 - Test: `tests/test_jsonrpc_and_fixture_bridge.py`
 
-- [ ] **Step 1: Add failing JSON-RPC and fixture tests**
+- [x] **Step 1: Add failing JSON-RPC and fixture tests**
 
 Required tests:
 
@@ -390,7 +390,7 @@ test_fixture_type_records_redacted_secret_marker_not_secret_value
 test_fixture_rejects_disallowed_action_for_role
 ```
 
-- [ ] **Step 2: Implement JSON-RPC helpers**
+- [x] **Step 2: Implement JSON-RPC helpers**
 
 Implement:
 
@@ -403,7 +403,7 @@ JsonRpcError
 v3 error constants
 ```
 
-- [ ] **Step 3: Implement backend protocol**
+- [x] **Step 3: Implement backend protocol**
 
 Define a Python protocol or base class with:
 
@@ -420,7 +420,7 @@ toggle(locator)
 wait(condition)
 ```
 
-- [ ] **Step 4: Implement fixture bridge**
+- [x] **Step 4: Implement fixture bridge**
 
 Fixture backend must:
 
@@ -433,7 +433,7 @@ redact secret typed input in internal action records
 support declared state transitions for tests
 ```
 
-- [ ] **Step 5: Verify**
+- [x] **Step 5: Verify**
 
 Run:
 
@@ -444,6 +444,16 @@ python -m pytest tests/test_jsonrpc_and_fixture_bridge.py -q
 
 Expected: tests pass.
 
+Task 4 implementation note: completed with subagent-driven implementation,
+spec-compliance review, and code-quality review. JSON-RPC helpers now use the
+documented v3 error-code ranges; the fixture backend enforces visible/current
+page target resolution, safe property access, role allowlists, enabled/window
+preconditions, wait conditions, declared transitions, and target-controlled
+secret redaction. Fixture state, tree, find, property, and action records are
+returned or recorded as immutable snapshots to avoid caller mutation affecting
+trace/audit state. Final verification passed with 32 Task 4 tests and 84 full
+v3 tests.
+
 ## Task 5: Evidence Bundle And Trace Safety
 
 **Files:**
@@ -451,7 +461,7 @@ Expected: tests pass.
 - Create: `scripts/rvr_v3/trace.py`
 - Test: `tests/test_evidence_and_secrets.py`
 
-- [ ] **Step 1: Add failing evidence tests**
+- [x] **Step 1: Add failing evidence tests**
 
 Required tests:
 
@@ -464,7 +474,7 @@ test_purge_deletes_restricted_artifacts
 test_restricted_paths_are_relative_to_evidence_root
 ```
 
-- [ ] **Step 2: Implement evidence bundle**
+- [x] **Step 2: Implement evidence bundle**
 
 Bundle layout:
 
@@ -485,7 +495,7 @@ sanitized artifacts are uploadable
 trace entries contain secret markers, never secret values
 ```
 
-- [ ] **Step 3: Implement trace writer/reader**
+- [x] **Step 3: Implement trace writer/reader**
 
 Trace must include:
 
@@ -500,7 +510,7 @@ entries[]
 artifactHashes
 ```
 
-- [ ] **Step 4: Verify**
+- [x] **Step 4: Verify**
 
 Run:
 
@@ -511,6 +521,17 @@ python -m pytest tests/test_evidence_and_secrets.py -q
 
 Expected: tests pass.
 
+Task 5 implementation note: completed with subagent-driven implementation,
+spec-compliance review, and code-quality review. Evidence bundles now create
+`summary.json`, `sanitized/`, `restricted/`, and `trace.json` under a validated
+single-segment `runId`; raw tree dumps are restricted-only; summary artifact
+references require existing `Path` objects in the correct bucket; and trace
+artifact hashes require existing `Path` keys under an explicit evidence root.
+Trace writing preserves required `ActionTrace` fields while redacting secret
+contexts conservatively so raw secret strings and arbitrary artifact metadata
+cannot be serialized into trace or summary output. Final verification passed
+with 16 Task 5 tests and 100 full v3 tests.
+
 ## Task 6: Runner Observe And Act With Safety Gates
 
 **Files:**
@@ -518,7 +539,7 @@ Expected: tests pass.
 - Modify: `scripts/rvr_v3/cli.py`
 - Test: `tests/test_runner_actions.py`
 
-- [ ] **Step 1: Add failing runner action tests**
+- [x] **Step 1: Add failing runner action tests**
 
 Required tests:
 
@@ -535,7 +556,7 @@ test_act_fails_when_postcondition_fails
 test_act_writes_passed_trace_when_postcondition_passes
 ```
 
-- [ ] **Step 2: Implement locator resolution**
+- [x] **Step 2: Implement locator resolution**
 
 Runner must map logical target key to bridge locator:
 
@@ -543,7 +564,7 @@ Runner must map logical target key to bridge locator:
 scenario target -> locators[target].bridge -> backend.find(locator)
 ```
 
-- [ ] **Step 3: Implement postconditions**
+- [x] **Step 3: Implement postconditions**
 
 `act` accepts postcondition input from scenario or CLI:
 
@@ -556,7 +577,7 @@ postcondition:
 
 Mutating actions without postcondition fail before action dispatch.
 
-- [ ] **Step 4: Wire `observe` and `act`**
+- [x] **Step 4: Wire `observe` and `act`**
 
 CLI must support:
 
@@ -565,7 +586,7 @@ rvr-v3 observe --automation-root <root> --fixture fixtures/bridge-tree-login.jso
 rvr-v3 act --automation-root <root> --locators locators/controls.yaml --target login.username --action focus --postcondition postcondition.json --fixture fixtures/bridge-tree-login.json --output-dir build/rvr-v3
 ```
 
-- [ ] **Step 5: Verify**
+- [x] **Step 5: Verify**
 
 Run:
 
@@ -576,6 +597,17 @@ python -m pytest tests/test_runner_actions.py -q
 
 Expected: tests pass.
 
+Task 6 implementation note: completed with subagent-driven implementation,
+spec-compliance review, and code-quality review. `observe` now writes
+sanitized fixture state evidence; `act` resolves logical targets through
+`locators[target].bridge`, uses the fixture backend safety gates, requires
+postconditions for mutating actions, and writes a passed fixture trace when the
+postcondition succeeds. CLI options are scoped per command, runtime JSON rejects
+duplicate keys, JSON error output is sanitized, and state redaction covers
+common secret key variants. `type` and `select` are deliberately rejected until
+value plumbing is designed in a later task, avoiding silent empty-input
+actions. Final verification passed with 19 Task 6 tests and 119 full v3 tests.
+
 ## Task 7: Explore And Run
 
 **Files:**
@@ -583,7 +615,7 @@ Expected: tests pass.
 - Modify: `scripts/rvr_v3/cli.py`
 - Test: `tests/test_explore_run_export.py`
 
-- [ ] **Step 1: Add failing explore/run tests**
+- [x] **Step 1: Add failing explore/run tests**
 
 Required tests:
 
@@ -597,7 +629,7 @@ test_run_executes_cleanup_for_owned_write_scenario
 test_run_writes_result_json_with_release_ready_false_for_fixture
 ```
 
-- [ ] **Step 2: Implement deterministic planner adapter**
+- [x] **Step 2: Implement deterministic planner adapter**
 
 For fixture CI, do not call a real LLM. Use a deterministic planner script or
 JSON plan:
@@ -616,7 +648,7 @@ JSON plan:
 }
 ```
 
-- [ ] **Step 3: Implement `explore`**
+- [x] **Step 3: Implement `explore`**
 
 `explore` loops:
 
@@ -631,7 +663,7 @@ append trace entry
 stop on complete or blocked
 ```
 
-- [ ] **Step 4: Implement `run`**
+- [x] **Step 4: Implement `run`**
 
 `run`:
 
@@ -645,7 +677,7 @@ sets proofMode fixture or live
 sets releaseReady true only for live proof
 ```
 
-- [ ] **Step 5: Verify**
+- [x] **Step 5: Verify**
 
 Run:
 
@@ -655,6 +687,18 @@ python -m pytest tests/test_explore_run_export.py -q
 ```
 
 Expected: tests pass.
+
+Task 7 implementation note: completed with subagent-driven implementation,
+spec-compliance review, and code-quality review. `explore` uses a deterministic
+fixture planner, executes one planned action through the same safety gates, and
+writes generated fixture traces. `run` requires reviewed scenarios, executes
+reviewed steps, verifies postconditions against bridge-safe properties, runs
+verified cleanup/final assertions, and writes fixture `result.json` with
+`releaseReady: false`. Task 7 deliberately rejects live proof mode until a live
+bridge backend exists. Review hardening closed false-positive postconditions,
+unsupported proof properties, cleanup match bypasses, not-found alias
+normalization, and proof-state artifact divergence. Final verification passed
+with 20 Task 7 tests and 144 full v3 tests.
 
 ## Task 8: Export Scenario And Locator Drafts
 
