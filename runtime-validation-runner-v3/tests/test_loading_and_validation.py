@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -303,6 +305,36 @@ evidence:
     )
 
 
+def bind_review_stamp_to_current_documents(scenario: Scenario, locators: LocatorSet) -> None:
+    review = scenario.metadata["review"]
+    review["reviewStamp"]["scenarioHash"] = canonical_digest(
+        drop_nested_key(scenario.raw, ("metadata", "review", "reviewStamp"))
+    )
+    review["reviewStamp"]["locatorHash"] = canonical_digest(locators.raw)
+
+
+def drop_nested_key(value: Any, path: tuple[str, ...]) -> Any:
+    if isinstance(value, list):
+        return [drop_nested_key(item, path) for item in value]
+    if not isinstance(value, dict):
+        return value
+
+    copied: dict[str, Any] = {}
+    for key, item in value.items():
+        if path and key == path[0]:
+            if len(path) == 1:
+                continue
+            copied[key] = drop_nested_key(item, path[1:])
+        else:
+            copied[key] = drop_nested_key(item, path)
+    return copied
+
+
+def canonical_digest(value: Any) -> str:
+    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return f"sha256:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()}"
+
+
 def test_sensitive_locator_requires_secret_ref_even_when_name_is_pin(tmp_path: Path) -> None:
     scenario, locators, runtime_config = validation_docs(
         tmp_path,
@@ -413,6 +445,7 @@ def test_reviewed_mutating_scenario_cannot_use_generated_locator(tmp_path: Path)
         reviewer: generator
 """,
     )
+    bind_review_stamp_to_current_documents(scenario, locators)
 
     with pytest.raises(ValidationError, match="Reviewed mutating step 0 target login.pin requires reviewed locator"):
         validate_documents(scenario, locators, runtime_config)
@@ -442,6 +475,7 @@ def test_reviewed_mutating_scenario_toggle_select_cannot_use_generated_locator(
 """,
     )
     locators.raw["locators"]["login.pin"]["bridge"]["sensitive"] = False
+    bind_review_stamp_to_current_documents(scenario, locators)
 
     with pytest.raises(ValidationError, match="Reviewed mutating step 0 target login.pin requires reviewed locator"):
         validate_documents(scenario, locators, runtime_config)
@@ -505,6 +539,34 @@ testData:
 cleanup:
   - action: wait
     target: page.login
+""",
+    )
+
+    with pytest.raises(ValidationError, match="Write scenario requires cleanup or final-state assertion"):
+        validate_documents(scenario, locators, runtime_config)
+
+
+def test_write_scenario_rejects_not_found_ok_as_only_cleanup_success(tmp_path: Path) -> None:
+    scenario, locators, runtime_config = validation_docs(
+        tmp_path,
+        scenario_extra="""
+testData:
+  ownership:
+    prefix: owned-
+""",
+        steps="""
+  - action: type
+    target: login.pin
+    value: owned-record
+    writes: true
+""",
+        cleanup="""
+cleanup:
+  - action: delete_if_exists
+    target: login.pin
+    match:
+      name: owned-record
+    notFoundOk: true
 """,
     )
 
@@ -593,7 +655,11 @@ cleanup:
     match:
       name: {owned_match}
     notFoundOk: true
-""",
+    postCleanupAssertion:
+      target: login.pin
+      property: visible
+      equals: false
+    """,
     )
 
     result = validate_documents(scenario, locators, runtime_config)
@@ -647,7 +713,7 @@ cleanup:
         validate_documents(scenario, locators, runtime_config)
 
 
-def test_cleanup_delete_accepts_structured_assertion_postcondition(tmp_path: Path) -> None:
+def test_cleanup_delete_rejects_unsupported_assertion_shape(tmp_path: Path) -> None:
     scenario, locators, runtime_config = validation_docs(
         tmp_path,
         scenario_extra="""
@@ -663,6 +729,94 @@ cleanup:
       name: owned-record
     assertion:
       type: not_exists
+""",
+    )
+
+    with pytest.raises(ValidationError, match="Malformed cleanup assertion"):
+        validate_documents(scenario, locators, runtime_config)
+
+
+@pytest.mark.parametrize("assertion_key", ("assertion", "postCleanupAssertion", "postcondition"))
+def test_cleanup_delete_rejects_unsupported_assertion_property(
+    tmp_path: Path,
+    assertion_key: str,
+) -> None:
+    scenario, locators, runtime_config = validation_docs(
+        tmp_path,
+        scenario_extra="""
+testData:
+  ownership:
+    prefix: owned-
+""",
+        cleanup=f"""
+cleanup:
+  - action: delete_if_exists
+    target: login.pin
+    match:
+      name: owned-record
+    {assertion_key}:
+      target: login.pin
+      property: objectName
+      equals: false
+""",
+    )
+
+    with pytest.raises(ValidationError, match="Property objectName is not supported in cleanup assertion"):
+        validate_documents(scenario, locators, runtime_config)
+
+
+def test_cleanup_delete_accepts_focused_assertion_property(tmp_path: Path) -> None:
+    scenario, locators, runtime_config = validation_docs(
+        tmp_path,
+        scenario_extra="""
+testData:
+  ownership:
+    prefix: owned-
+""",
+        cleanup="""
+cleanup:
+  - action: delete_if_exists
+    target: login.pin
+    match:
+      name: owned-record
+    assertion:
+      target: login.pin
+      property: focused
+      equals: false
+""",
+    )
+
+    result = validate_documents(scenario, locators, runtime_config)
+
+    assert result.ok is True
+
+
+def test_final_state_assertion_accepts_focused_property(tmp_path: Path) -> None:
+    scenario, locators, runtime_config = validation_docs(
+        tmp_path,
+        scenario_extra="""
+finalStateAssertions:
+  - target: login.pin
+    property: focused
+    equals: false
+""",
+    )
+
+    result = validate_documents(scenario, locators, runtime_config)
+
+    assert result.ok is True
+
+
+def test_step_postcondition_accepts_focused_property(tmp_path: Path) -> None:
+    scenario, locators, runtime_config = validation_docs(
+        tmp_path,
+        steps="""
+  - action: wait
+    target: login.pin
+    postcondition:
+      target: login.pin
+      property: focused
+      equals: false
 """,
     )
 
@@ -729,10 +883,28 @@ def test_manual_review_state_with_structured_review_stamp_passes(tmp_path: Path)
       hash: scenario-hash
 """,
     )
+    bind_review_stamp_to_current_documents(scenario, locators)
 
     result = validate_documents(scenario, locators, runtime_config)
 
     assert result.ok is True
+
+
+def test_reviewed_scenario_rejects_review_stamp_not_bound_to_current_documents(tmp_path: Path) -> None:
+    scenario, locators, runtime_config = validation_docs(
+        tmp_path,
+        scenario_review="""
+    state: reviewed
+    reviewer: reviewer
+    reviewStamp:
+      reviewedAt: "2026-07-06T00:00:00Z"
+      scenarioHash: forged-scenario-hash
+      locatorHash: forged-locator-hash
+""",
+    )
+
+    with pytest.raises(ValidationError, match="Reviewed scenario review stamp does not match current documents"):
+        validate_documents(scenario, locators, runtime_config)
 
 
 def test_manual_review_state_with_review_stamp_id_only_binding_fails(tmp_path: Path) -> None:

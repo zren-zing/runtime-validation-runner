@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass
 from typing import Any
 
+from rvr_v3.fixture_bridge import SAFE_PROPERTIES
 from rvr_v3.models import LocatorSet, RuntimeConfig, Scenario
 
 
@@ -33,7 +36,9 @@ def validate_documents(
     locator_map = _validate_locator_map(locators.raw, errors)
     runtime_secrets = _mapping(runtime_config.raw.get("secrets"))
     scenario_review = _review_metadata(scenario.metadata)
-    scenario_review_state = _validate_review("scenario", scenario_review, errors)
+    scenario_review_state = _validate_review("scenario", scenario_review, errors, require_document_hashes=True)
+    if scenario_review_state == "reviewed":
+        _validate_review_stamp_binding(scenario.raw, locators.raw, scenario_review, errors)
     for target, locator in locator_map.items():
         bridge = _mapping(locator.get("bridge"))
         _validate_input_like_sensitivity(target, bridge, errors)
@@ -55,6 +60,7 @@ def validate_documents(
             errors.append("delete_if_exists is allowed only in cleanup")
         if _action_needs_target(action) and isinstance(target, str) and target not in locator_map:
             errors.append(f"Step {index} target {target} is not defined in locators")
+        _validate_step_postcondition(index, step, locator_map, errors)
         _validate_sensitive_step(index, step, locator_map, runtime_secrets, errors)
         if (
             scenario_review_state == "reviewed"
@@ -73,13 +79,16 @@ def validate_documents(
                 errors.append("cleanup delete_if_exists requires testData.ownership.prefix")
             if not _match_uses_owned_value(_mapping(step.get("match")), ownership_prefix):
                 errors.append("cleanup delete_if_exists requires scenario-owned match value")
-            if not (_cleanup_has_postcondition(step) or _delete_reports_not_found_success(step)):
+            _validate_cleanup_assertions(step, locator_map, errors)
+            if not (_cleanup_has_postcondition(step, locator_map) or _delete_reports_not_found_success(step)):
                 errors.append("cleanup delete_if_exists requires post-cleanup assertion or not-found success")
+
+    _validate_final_state_assertions(scenario.raw, locator_map, errors)
 
     if _is_write_scenario(scenario.raw):
         if not isinstance(ownership_prefix, str) or not ownership_prefix:
             errors.append("Write scenario requires testData.ownership.prefix")
-        if not _has_meaningful_cleanup(cleanup_steps, ownership_prefix) and not _has_final_state_assertion(scenario.raw):
+        if not _has_meaningful_cleanup(cleanup_steps, ownership_prefix, locator_map) and not _has_final_state_assertion(scenario.raw, locator_map):
             errors.append("Write scenario requires cleanup or final-state assertion")
 
     if errors:
@@ -106,7 +115,13 @@ def _validate_document_headers(
     return errors
 
 
-def _validate_review(label: str, review: dict[str, Any], errors: list[str]) -> str:
+def _validate_review(
+    label: str,
+    review: dict[str, Any],
+    errors: list[str],
+    *,
+    require_document_hashes: bool = False,
+) -> str:
     state = review.get("state", "generated")
     if state not in {"generated", "reviewed"}:
         errors.append(f"Invalid {label} review.state: {state}")
@@ -114,7 +129,7 @@ def _validate_review(label: str, review: dict[str, Any], errors: list[str]) -> s
     if state == "reviewed":
         if not review.get("reviewer"):
             errors.append(f"Reviewed {label} requires reviewer")
-        if not _has_review_stamp(review):
+        if not _has_review_stamp(review, require_document_hashes=require_document_hashes):
             errors.append(f"Reviewed {label} requires reviewedAt or review stamp")
     return str(state)
 
@@ -204,16 +219,68 @@ def _review_metadata(container: dict[str, Any]) -> dict[str, Any]:
     return _mapping(container.get("review"))
 
 
-def _has_review_stamp(review: dict[str, Any]) -> bool:
+def _has_review_stamp(review: dict[str, Any], *, require_document_hashes: bool = False) -> bool:
     stamp = review.get("reviewStamp")
     if not isinstance(stamp, dict):
         return False
     has_timestamp = bool(stamp.get("reviewedAt") or stamp.get("timestamp"))
+    if require_document_hashes:
+        return (
+            has_timestamp
+            and isinstance(stamp.get("scenarioHash"), str)
+            and bool(stamp["scenarioHash"])
+            and isinstance(stamp.get("locatorHash"), str)
+            and bool(stamp["locatorHash"])
+        )
     has_proof_binding = any(
         stamp.get(key)
         for key in ("hash", "traceHash", "scenarioHash", "locatorHash")
     )
     return has_timestamp and has_proof_binding
+
+
+def _validate_review_stamp_binding(
+    scenario_raw: dict[str, Any],
+    locators_raw: dict[str, Any],
+    review: dict[str, Any],
+    errors: list[str],
+) -> None:
+    stamp = _mapping(review.get("reviewStamp"))
+    scenario_hash = stamp.get("scenarioHash")
+    locator_hash = stamp.get("locatorHash")
+    if not isinstance(scenario_hash, str) or not isinstance(locator_hash, str):
+        return
+    if (
+        scenario_hash != _canonical_digest(_scenario_hash_payload(scenario_raw))
+        or locator_hash != _canonical_digest(locators_raw)
+    ):
+        errors.append("Reviewed scenario review stamp does not match current documents")
+
+
+def _scenario_hash_payload(raw: dict[str, Any]) -> dict[str, Any]:
+    return _drop_nested_key(raw, ("metadata", "review", "reviewStamp"))
+
+
+def _drop_nested_key(value: Any, path: tuple[str, ...]) -> Any:
+    if isinstance(value, list):
+        return [_drop_nested_key(item, path) for item in value]
+    if not isinstance(value, dict):
+        return value
+
+    copied: dict[str, Any] = {}
+    for key, item in value.items():
+        if path and key == path[0]:
+            if len(path) == 1:
+                continue
+            copied[key] = _drop_nested_key(item, path[1:])
+        else:
+            copied[key] = _drop_nested_key(item, path)
+    return copied
+
+
+def _canonical_digest(value: Any) -> str:
+    canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return f"sha256:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()}"
 
 
 def _evidence_mode(raw: dict[str, Any]) -> str:
@@ -229,16 +296,25 @@ def _is_write_scenario(raw: dict[str, Any]) -> bool:
     return bool(_mapping(raw.get("testData")))
 
 
-def _has_final_state_assertion(raw: dict[str, Any]) -> bool:
-    if _sequence(raw.get("finalStateAssertions")):
-        return True
+def _has_final_state_assertion(raw: dict[str, Any], locator_map: dict[str, dict[str, Any]]) -> bool:
+    for assertion in _sequence(raw.get("finalStateAssertions")):
+        if _is_executable_condition(assertion, locator_map):
+            return True
     for assertion in _sequence(raw.get("assertions")):
-        if isinstance(assertion, dict) and assertion.get("finalState") is True:
+        if (
+            isinstance(assertion, dict)
+            and assertion.get("finalState") is True
+            and _is_executable_condition(assertion, locator_map)
+        ):
             return True
     return False
 
 
-def _has_meaningful_cleanup(cleanup_steps: list[dict[str, Any]], ownership_prefix: Any) -> bool:
+def _has_meaningful_cleanup(
+    cleanup_steps: list[dict[str, Any]],
+    ownership_prefix: Any,
+    locator_map: dict[str, dict[str, Any]],
+) -> bool:
     for step in cleanup_steps:
         if step.get("action") != "delete_if_exists":
             continue
@@ -246,7 +322,7 @@ def _has_meaningful_cleanup(cleanup_steps: list[dict[str, Any]], ownership_prefi
             continue
         if not _match_uses_owned_value(_mapping(step.get("match")), ownership_prefix):
             continue
-        if _cleanup_has_postcondition(step) or _delete_reports_not_found_success(step):
+        if _cleanup_has_postcondition(step, locator_map):
             return True
     return False
 
@@ -270,10 +346,78 @@ def _match_uses_owned_value(match: dict[str, Any], ownership_prefix: Any) -> boo
     return False
 
 
-def _cleanup_has_postcondition(step: dict[str, Any]) -> bool:
+def _cleanup_has_postcondition(step: dict[str, Any], locator_map: dict[str, dict[str, Any]]) -> bool:
     return any(
-        isinstance(step.get(key), dict) and bool(step[key])
+        _is_executable_condition(step.get(key), locator_map)
         for key in ("postcondition", "postCleanupAssertion", "assertion")
+    )
+
+
+def _validate_cleanup_assertions(
+    step: dict[str, Any],
+    locator_map: dict[str, dict[str, Any]],
+    errors: list[str],
+) -> None:
+    for key in ("postcondition", "postCleanupAssertion", "assertion"):
+        assertion = step.get(key)
+        if isinstance(assertion, dict):
+            _validate_condition_mapping(assertion, "cleanup assertion", locator_map, errors)
+
+
+def _validate_final_state_assertions(
+    raw: dict[str, Any],
+    locator_map: dict[str, dict[str, Any]],
+    errors: list[str],
+) -> None:
+    for assertion in _sequence(raw.get("finalStateAssertions")):
+        if isinstance(assertion, dict):
+            _validate_condition_mapping(assertion, "final-state assertion", locator_map, errors)
+    for assertion in _sequence(raw.get("assertions")):
+        if isinstance(assertion, dict) and assertion.get("finalState") is True:
+            _validate_condition_mapping(assertion, "final-state assertion", locator_map, errors)
+
+
+def _validate_step_postcondition(
+    index: int,
+    step: dict[str, Any],
+    locator_map: dict[str, dict[str, Any]],
+    errors: list[str],
+) -> None:
+    postcondition = step.get("postcondition")
+    if isinstance(postcondition, dict):
+        _validate_condition_mapping(postcondition, "postcondition", locator_map, errors)
+    elif postcondition is not None:
+        errors.append(f"Step {index} postcondition must be a mapping")
+
+
+def _validate_condition_mapping(
+    condition: dict[str, Any],
+    label: str,
+    locator_map: dict[str, dict[str, Any]],
+    errors: list[str],
+) -> None:
+    target = condition.get("target")
+    property_name = condition.get("property")
+    if not isinstance(target, str) or not isinstance(property_name, str) or "equals" not in condition:
+        errors.append(f"Malformed {label}")
+        return
+    if target not in locator_map:
+        errors.append(f"{label.title()} target {target} is not defined in locators")
+    if property_name not in SAFE_PROPERTIES:
+        errors.append(f"Property {property_name} is not supported in {label}")
+
+
+def _is_executable_condition(value: Any, locator_map: dict[str, dict[str, Any]]) -> bool:
+    if not isinstance(value, dict):
+        return False
+    target = value.get("target")
+    property_name = value.get("property")
+    return (
+        isinstance(target, str)
+        and target in locator_map
+        and isinstance(property_name, str)
+        and property_name in SAFE_PROPERTIES
+        and "equals" in value
     )
 
 
