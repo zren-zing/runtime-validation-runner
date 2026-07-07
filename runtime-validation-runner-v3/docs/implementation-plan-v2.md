@@ -1,0 +1,1010 @@
+# Runtime Validation Runner V3 Implementation Plan V2
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use
+> superpowers:subagent-driven-development (recommended) or
+> superpowers:executing-plans to implement this plan task-by-task. Steps use
+> checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Build a standalone, fixture-first Python runner for Qt/QML
+Testability Bridge automation, with deterministic safety gates before live Qt
+validation.
+
+**Architecture:** The Python runner is installable and exposes `rvr-v3`. It
+loads consumer-owned `runtime-validation/` artifacts, validates policy, talks to
+fixture or live bridge backends, records sanitized traces/evidence, exports
+generated YAML drafts, and promotes artifacts only through a deterministic
+review gate. The C++/Qt bridge remains a test-build-only module that speaks
+local WebSocket JSON-RPC 2.0.
+
+**Tech Stack:** Python 3, PyYAML, pytest, pytest-asyncio, websockets, C++/Qt
+bridge skeleton, YAML artifacts.
+
+---
+
+## Blocking Review Fixes Included
+
+This V2 plan incorporates the blocking findings from
+[implementation-plan-adversarial-review.md](./implementation-plan-adversarial-review.md):
+
+- `explore` and `run` are implemented explicitly.
+- `review` parses structured reports, traces, and uniqueness proof; file
+  existence is insufficient.
+- `validate` cross-checks scenario, locators, runtime config, review metadata,
+  cleanup, sensitive locators, and evidence policy.
+- `act` resolves logical locator keys and dispatches real backend action
+  methods with postconditions.
+- Cleanup actions are separated from business steps.
+- Secret handling is structural, not target-name heuristic.
+- Evidence uses sanitized and restricted artifact roots.
+- Bridge client enforces loopback URL, token, session, and window binding.
+- CLI uses `--automation-root` consistently.
+- Python package is installable; tests do not require manual `PYTHONPATH`.
+
+## File Structure
+
+Create or modify:
+
+```text
+runtime-validation-runner-v3/
+  pyproject.toml
+  requirements.txt
+  scripts/
+    rvr_v3.py
+    rvr_v3/
+      __init__.py
+      cli.py
+      models.py
+      loader.py
+      validation.py
+      jsonrpc.py
+      fixture_bridge.py
+      bridge_client.py
+      bridge_protocol.py
+      runner.py
+      trace.py
+      evidence.py
+      export.py
+      review.py
+      release_gate.py
+  tests/
+    test_cli_smoke.py
+    test_loading_and_validation.py
+    test_jsonrpc_and_fixture_bridge.py
+    test_runner_actions.py
+    test_explore_run_export.py
+    test_review_gate.py
+    test_evidence_and_secrets.py
+    test_release_gate.py
+  bridge/
+    README.md
+    TestBridge.h
+    TestBridge.cpp
+```
+
+## Shared Contracts
+
+Use these contract names consistently:
+
+```text
+apiVersion: runtime-validation-runner-v3/v1
+review.state: generated | reviewed
+proofMode: fixture | live
+executionStatus: passed | failed
+releaseReady: true | false
+```
+
+Review promotion requires all of:
+
+```text
+successful trace status == passed
+safety report status == passed
+safety report blockingFindings == []
+uniqueness proof status == passed
+all artifact hashes match current scenario/locator content
+```
+
+Fixture proof can produce `review.state: reviewed` for fixture CI, but it must
+write `releaseReady: false`. Live proof is required for `releaseReady: true`.
+
+## Task 1: Installable Python Package And CLI Shell
+
+**Files:**
+- Create: `runtime-validation-runner-v3/pyproject.toml`
+- Create: `runtime-validation-runner-v3/requirements.txt`
+- Create: `runtime-validation-runner-v3/scripts/rvr_v3.py`
+- Create: `runtime-validation-runner-v3/scripts/rvr_v3/__init__.py`
+- Create: `runtime-validation-runner-v3/scripts/rvr_v3/cli.py`
+- Test: `runtime-validation-runner-v3/tests/test_cli_smoke.py`
+
+- [x] **Step 1: Add failing CLI package tests**
+
+Test cases:
+
+```text
+test_console_help_lists_all_commands
+test_module_entrypoint_lists_all_commands
+test_unknown_command_exits_nonzero
+```
+
+Expected before implementation: `rvr-v3` command and module entrypoint do not
+exist.
+
+- [x] **Step 2: Create package config**
+
+`pyproject.toml` must define:
+
+```toml
+[project]
+name = "runtime-validation-runner-v3"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+  "pyyaml>=6.0",
+  "websockets>=12.0",
+]
+
+[project.optional-dependencies]
+test = [
+  "pytest>=8.0",
+  "pytest-asyncio>=0.23",
+]
+
+[project.scripts]
+rvr-v3 = "rvr_v3.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["scripts"]
+```
+
+`requirements.txt` must include:
+
+```text
+-e .[test]
+```
+
+- [x] **Step 3: Create CLI shell**
+
+`cli.py` must expose commands:
+
+```text
+validate
+observe
+act
+explore
+run
+export
+review
+release-gate
+```
+
+Every command must accept common options where relevant:
+
+```text
+--automation-root
+--scenario
+--locators
+--runtime-config
+--output-dir
+--fixture
+--bridge-url
+--token-env
+--json
+```
+
+- [x] **Step 4: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pip install -r requirements.txt
+python -m pytest tests/test_cli_smoke.py -q
+rvr-v3 --help
+```
+
+Expected: tests pass; help lists all commands.
+
+Task 1 implementation note: completed with subagent-driven implementation,
+spec-compliance review, and code-quality review. The source-checkout module
+entrypoint uses a package shim for normal import semantics, and smoke tests
+cover help, unknown command, missing command, and isolated install entrypoints.
+
+## Task 2: Loading, Automation Root, And Models
+
+**Files:**
+- Create: `scripts/rvr_v3/models.py`
+- Create: `scripts/rvr_v3/loader.py`
+- Test: `tests/test_loading_and_validation.py`
+
+- [x] **Step 1: Add failing loading tests**
+
+Test cases:
+
+```text
+test_loads_scenario_from_automation_root
+test_loads_locators_from_automation_root
+test_loads_runtime_config_from_automation_root
+test_rejects_path_outside_automation_root
+test_missing_file_reports_stable_error
+```
+
+- [x] **Step 2: Implement dataclasses**
+
+Models must include:
+
+```text
+Scenario
+LocatorSet
+RuntimeConfig
+ActionTrace
+SafetyReport
+UniquenessProof
+RunResult
+EvidenceBundle
+ReviewStamp
+```
+
+Each model keeps `path`, `api_version`, `kind`, `metadata`, and `raw`.
+
+- [x] **Step 3: Implement root-safe loader**
+
+Loader must:
+
+```text
+resolve paths relative to --automation-root
+reject traversal outside --automation-root
+load YAML through yaml.safe_load
+load JSON through json.loads
+return stable LoadError messages
+```
+
+- [x] **Step 4: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_loading_and_validation.py -q
+```
+
+Expected: loading tests pass.
+
+Task 2 implementation note: completed with subagent-driven implementation,
+spec-compliance review, and code-quality review. Loader uses canonical
+`apiVersion`, rejects malformed metadata, handles UTF-8 BOM input, and keeps
+stable `LoadError` messages for path, parse, and mapping failures.
+
+## Task 3: Full Validation Policy
+
+**Files:**
+- Create: `scripts/rvr_v3/validation.py`
+- Modify: `scripts/rvr_v3/cli.py`
+- Test: `tests/test_loading_and_validation.py`
+
+- [x] **Step 1: Add failing policy tests**
+
+Required tests:
+
+```text
+test_sensitive_locator_requires_secret_ref_even_when_name_is_pin
+test_missing_secret_ref_in_runtime_config_fails
+test_reviewed_mutating_scenario_cannot_use_generated_locator
+test_write_scenario_requires_test_data_ownership
+test_write_scenario_requires_cleanup_or_final_state_assertion
+test_cleanup_delete_if_exists_allowed_only_in_cleanup_block
+test_cleanup_delete_requires_owned_test_data_predicate
+test_invalid_review_metadata_fails
+test_evidence_policy_must_use_redacted_summary
+test_manual_review_state_without_review_stamp_fails
+```
+
+- [x] **Step 2: Implement structural sensitivity**
+
+Locator metadata supports:
+
+```yaml
+bridge:
+  testId: login.pin
+  role: input
+  page: page.login
+  sensitive: true
+```
+
+If `sensitive: true`, scenario values must be:
+
+```yaml
+value:
+  secretRef: PIN_CODE
+```
+
+`PIN_CODE` must exist in runtime config `secrets`.
+
+- [x] **Step 3: Implement cleanup policy**
+
+Normal steps must not use destructive actions. Cleanup steps may use
+`delete_if_exists` only when:
+
+```text
+cleanup block only
+testData.ownership.prefix exists
+cleanup match uses scenario-owned value
+post-cleanup assertion exists or cleanup action reports not-found as success
+```
+
+- [x] **Step 4: Wire CLI validate**
+
+`rvr-v3 validate` must cross-validate scenario, locators, runtime config, and
+evidence policy from `--automation-root`.
+
+- [x] **Step 5: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_loading_and_validation.py -q
+rvr-v3 validate --automation-root templates --scenario scenario.yaml --locators locators.yaml --runtime-config runtime.example.yaml
+```
+
+Expected: tests pass; template validation exits 0.
+
+Task 3 implementation note: completed with subagent-driven implementation,
+spec-compliance review, and code-quality review. Validation now rejects
+malformed locator, step, and cleanup structures instead of silently ignoring
+them; sensitive locator values require `secretRef`; mutating reviewed
+scenarios require reviewed locators; write scenarios require owned test data
+plus cleanup or final-state proof; and `rvr-v3 validate` exercises the same
+policy through `--automation-root`.
+
+Task 3 hardening note: adversarial review found policy bypasses after the
+initial implementation. The validator now rejects duplicate YAML/JSON keys,
+requires explicit boolean sensitivity for input-like bridge roles, rejects
+plaintext alongside `secretRef`, includes `select` and `toggle` in mutating
+review checks, requires structured `reviewStamp` proof for reviewed state, and
+requires cleanup matches to be demonstrably tied to
+`testData.ownership.prefix`. A final blocker-focused adversarial re-check
+reported `RESILIENT` for the accepted Task 3 policy surface.
+
+## Task 4: JSON-RPC 2.0 And Fixture Bridge Backend
+
+**Files:**
+- Create: `scripts/rvr_v3/jsonrpc.py`
+- Create: `scripts/rvr_v3/bridge_protocol.py`
+- Create: `scripts/rvr_v3/fixture_bridge.py`
+- Test: `tests/test_jsonrpc_and_fixture_bridge.py`
+
+- [ ] **Step 1: Add failing JSON-RPC and fixture tests**
+
+Required tests:
+
+```text
+test_jsonrpc_request_success_error_and_event_shapes
+test_error_codes_use_reserved_v3_ranges
+test_find_missing_target_raises_target_not_found
+test_find_duplicate_visible_targets_raises_target_ambiguous
+test_find_ignores_hidden_duplicates
+test_find_rejects_wrong_page
+test_fixture_click_changes_declared_state
+test_fixture_type_records_redacted_secret_marker_not_secret_value
+test_fixture_rejects_disallowed_action_for_role
+```
+
+- [ ] **Step 2: Implement JSON-RPC helpers**
+
+Implement:
+
+```text
+make_request
+make_success
+make_error
+make_event
+JsonRpcError
+v3 error constants
+```
+
+- [ ] **Step 3: Implement backend protocol**
+
+Define a Python protocol or base class with:
+
+```text
+state()
+tree()
+find(locator)
+property(locator, name)
+click(locator)
+type(locator, value, secret=False)
+focus(locator)
+select(locator, value)
+toggle(locator)
+wait(condition)
+```
+
+- [ ] **Step 4: Implement fixture bridge**
+
+Fixture backend must:
+
+```text
+filter to visible candidates by default
+enforce page scope
+detect ambiguity
+enforce role action allowlist
+redact secret typed input in internal action records
+support declared state transitions for tests
+```
+
+- [ ] **Step 5: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_jsonrpc_and_fixture_bridge.py -q
+```
+
+Expected: tests pass.
+
+## Task 5: Evidence Bundle And Trace Safety
+
+**Files:**
+- Create: `scripts/rvr_v3/evidence.py`
+- Create: `scripts/rvr_v3/trace.py`
+- Test: `tests/test_evidence_and_secrets.py`
+
+- [ ] **Step 1: Add failing evidence tests**
+
+Required tests:
+
+```text
+test_evidence_bundle_has_summary_restricted_and_sanitized_roots
+test_trace_redacts_secret_values
+test_raw_tree_dump_only_written_under_restricted
+test_exportable_summary_never_embeds_raw_tree_or_log_content
+test_purge_deletes_restricted_artifacts
+test_restricted_paths_are_relative_to_evidence_root
+```
+
+- [ ] **Step 2: Implement evidence bundle**
+
+Bundle layout:
+
+```text
+<output-dir>/<run-id>/
+  summary.json
+  sanitized/
+  restricted/
+  trace.json
+```
+
+Rules:
+
+```text
+summary.json contains no raw screenshot/tree/log content
+restricted artifacts are local-only
+sanitized artifacts are uploadable
+trace entries contain secret markers, never secret values
+```
+
+- [ ] **Step 3: Implement trace writer/reader**
+
+Trace must include:
+
+```text
+apiVersion
+kind: ActionTrace
+runId
+scenarioId
+status
+proofMode
+entries[]
+artifactHashes
+```
+
+- [ ] **Step 4: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_evidence_and_secrets.py -q
+```
+
+Expected: tests pass.
+
+## Task 6: Runner Observe And Act With Safety Gates
+
+**Files:**
+- Create: `scripts/rvr_v3/runner.py`
+- Modify: `scripts/rvr_v3/cli.py`
+- Test: `tests/test_runner_actions.py`
+
+- [ ] **Step 1: Add failing runner action tests**
+
+Required tests:
+
+```text
+test_observe_writes_sanitized_state
+test_act_resolves_logical_target_through_locator_yaml
+test_act_rejects_invisible_target
+test_act_rejects_disabled_target
+test_act_rejects_ambiguous_target
+test_act_rejects_wrong_page
+test_act_rejects_disallowed_action_for_role
+test_act_requires_postcondition_for_mutating_action
+test_act_fails_when_postcondition_fails
+test_act_writes_passed_trace_when_postcondition_passes
+```
+
+- [ ] **Step 2: Implement locator resolution**
+
+Runner must map logical target key to bridge locator:
+
+```text
+scenario target -> locators[target].bridge -> backend.find(locator)
+```
+
+- [ ] **Step 3: Implement postconditions**
+
+`act` accepts postcondition input from scenario or CLI:
+
+```yaml
+postcondition:
+  target: page.home
+  property: visible
+  equals: true
+```
+
+Mutating actions without postcondition fail before action dispatch.
+
+- [ ] **Step 4: Wire `observe` and `act`**
+
+CLI must support:
+
+```powershell
+rvr-v3 observe --automation-root <root> --fixture fixtures/bridge-tree-login.json --output-dir build/rvr-v3
+rvr-v3 act --automation-root <root> --locators locators/controls.yaml --target login.username --action focus --postcondition postcondition.json --fixture fixtures/bridge-tree-login.json --output-dir build/rvr-v3
+```
+
+- [ ] **Step 5: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_runner_actions.py -q
+```
+
+Expected: tests pass.
+
+## Task 7: Explore And Run
+
+**Files:**
+- Modify: `scripts/rvr_v3/runner.py`
+- Modify: `scripts/rvr_v3/cli.py`
+- Test: `tests/test_explore_run_export.py`
+
+- [ ] **Step 1: Add failing explore/run tests**
+
+Required tests:
+
+```text
+test_explore_executes_one_planned_step_at_a_time
+test_explore_stops_on_ambiguous_next_action
+test_explore_writes_generated_trace
+test_run_requires_reviewed_scenario
+test_run_executes_reviewed_scenario_steps
+test_run_executes_cleanup_for_owned_write_scenario
+test_run_writes_result_json_with_release_ready_false_for_fixture
+```
+
+- [ ] **Step 2: Implement deterministic planner adapter**
+
+For fixture CI, do not call a real LLM. Use a deterministic planner script or
+JSON plan:
+
+```json
+{
+  "goal": "focus username",
+  "steps": [
+    {
+      "action": "focus",
+      "target": "login.username",
+      "reason": "Username input is visible on login page",
+      "postcondition": {"target": "login.username", "property": "focused", "equals": true}
+    }
+  ]
+}
+```
+
+- [ ] **Step 3: Implement `explore`**
+
+`explore` loops:
+
+```text
+observe
+read next planned action
+validate policy
+act
+observe
+verify postcondition
+append trace entry
+stop on complete or blocked
+```
+
+- [ ] **Step 4: Implement `run`**
+
+`run`:
+
+```text
+validates inputs
+requires reviewed scenario for regression mode
+executes steps
+executes cleanup/final assertions
+writes result.json
+sets proofMode fixture or live
+sets releaseReady true only for live proof
+```
+
+- [ ] **Step 5: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_explore_run_export.py -q
+```
+
+Expected: tests pass.
+
+## Task 8: Export Scenario And Locator Drafts
+
+**Files:**
+- Create: `scripts/rvr_v3/export.py`
+- Modify: `scripts/rvr_v3/cli.py`
+- Test: `tests/test_explore_run_export.py`
+
+- [ ] **Step 1: Add failing export tests**
+
+Required tests:
+
+```text
+test_export_preserves_action_reason_and_postcondition
+test_export_writes_generated_scenario
+test_export_writes_generated_locator_suggestions
+test_export_references_restricted_evidence_without_embedding_raw_content
+test_export_preserves_proof_mode_and_trace_hash
+```
+
+- [ ] **Step 2: Implement export**
+
+`export` must write:
+
+```text
+generated scenario YAML
+generated locator YAML suggestions
+export manifest JSON with trace hash and evidence references
+```
+
+All generated review states are `generated`.
+
+- [ ] **Step 3: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_explore_run_export.py -q
+```
+
+Expected: tests pass.
+
+## Task 9: Structured Review Gate
+
+**Files:**
+- Create: `scripts/rvr_v3/review.py`
+- Modify: `scripts/rvr_v3/cli.py`
+- Test: `tests/test_review_gate.py`
+
+- [ ] **Step 1: Add failing review tests**
+
+Required tests:
+
+```text
+test_review_rejects_missing_safety_report_only
+test_review_rejects_missing_trace_only
+test_review_rejects_missing_uniqueness_proof_only
+test_review_rejects_safety_report_with_blocking_findings
+test_review_rejects_failed_trace
+test_review_rejects_mismatched_trace_hash
+test_review_rejects_mismatched_uniqueness_proof_hash
+test_review_rejects_manual_review_state_without_stamp
+test_review_promotes_scenario_and_locators_to_reviewed
+test_review_with_fixture_proof_sets_release_ready_false
+test_review_with_live_proof_can_set_release_ready_true
+```
+
+- [ ] **Step 2: Define structured artifact schemas**
+
+Safety report:
+
+```json
+{
+  "apiVersion": "runtime-validation-runner-v3/v1",
+  "kind": "SafetyReviewReport",
+  "status": "passed",
+  "reviewer": "safety-reviewer",
+  "traceHash": "sha256:<hash>",
+  "scenarioHash": "sha256:<hash>",
+  "locatorHash": "sha256:<hash>",
+  "blockingFindings": []
+}
+```
+
+Uniqueness proof:
+
+```json
+{
+  "apiVersion": "runtime-validation-runner-v3/v1",
+  "kind": "UniquenessProof",
+  "status": "passed",
+  "proofMode": "fixture",
+  "scenarioHash": "sha256:<hash>",
+  "locatorHash": "sha256:<hash>",
+  "targets": [{"target": "login.username", "candidateCount": 1}]
+}
+```
+
+- [ ] **Step 3: Implement review promotion**
+
+`review` must:
+
+```text
+parse scenario, locators, safety report, trace, uniqueness proof
+verify all statuses are passed
+verify hashes match current files
+write review.state reviewed
+write reviewer and reviewedAt
+write proofMode
+write releaseReady false for fixture proof
+write releaseReady true only for live proof
+```
+
+- [ ] **Step 4: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_review_gate.py -q
+```
+
+Expected: tests pass.
+
+## Task 10: Live Bridge Client And Security Gates
+
+**Files:**
+- Create: `scripts/rvr_v3/bridge_client.py`
+- Test: `tests/test_jsonrpc_and_fixture_bridge.py`
+
+- [ ] **Step 1: Add failing live client tests**
+
+Required tests:
+
+```text
+test_bridge_client_rejects_non_loopback_url
+test_bridge_client_requires_token
+test_bridge_client_sends_authorization_header
+test_bridge_client_rejects_error_response
+test_bridge_client_preserves_jsonrpc_request_id
+test_bridge_client_rejects_stale_session_id
+test_bridge_client_rejects_wrong_window_binding
+```
+
+- [ ] **Step 2: Implement async bridge client**
+
+Requirements:
+
+```text
+allow ws://127.0.0.1:* and ws://[::1]:* only
+reject localhost names that resolve ambiguously
+require token from --token-env
+send Authorization: Bearer <token>
+include bridgeSessionId and windowBinding in action params
+raise stable errors for JSON-RPC error responses
+```
+
+- [ ] **Step 3: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_jsonrpc_and_fixture_bridge.py -q
+```
+
+Expected: tests pass.
+
+## Task 11: Release Gate And Fixture/Live Split
+
+**Files:**
+- Create: `scripts/rvr_v3/release_gate.py`
+- Modify: `scripts/rvr_v3/cli.py`
+- Test: `tests/test_release_gate.py`
+
+- [ ] **Step 1: Add failing release gate tests**
+
+Required tests:
+
+```text
+test_fixture_reviewed_scenario_passes_fixture_ci
+test_fixture_reviewed_scenario_fails_require_live
+test_live_success_record_passes_require_live
+test_live_success_record_must_match_scenario_hash
+test_live_success_record_must_match_locator_hash
+```
+
+- [ ] **Step 2: Implement `release-gate`**
+
+`release-gate` must:
+
+```text
+read reviewed scenario and locators
+read latest run result or provided live success record
+pass fixture CI for fixture proof
+fail --require-live unless proofMode is live and executionStatus passed
+verify scenario and locator hashes match
+```
+
+- [ ] **Step 3: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_release_gate.py -q
+```
+
+Expected: tests pass.
+
+## Task 12: C++/Qt Bridge Skeleton And Boundary Checks
+
+**Files:**
+- Create: `bridge/README.md`
+- Create: `bridge/TestBridge.h`
+- Create: `bridge/TestBridge.cpp`
+
+- [ ] **Step 1: Create bridge README**
+
+Bridge README must state:
+
+```text
+compile only with ENABLE_RVR_V3_TEST_BRIDGE
+bind only to 127.0.0.1 or ::1
+require per-run token before JSON-RPC methods
+reject stale session and wrong window
+exclude bridge from release builds
+```
+
+- [ ] **Step 2: Create C++ header skeleton**
+
+Header must be wrapped in:
+
+```cpp
+#ifdef ENABLE_RVR_V3_TEST_BRIDGE
+...
+#endif
+```
+
+Public methods:
+
+```text
+startLoopback(port, token)
+stop()
+isRunning()
+```
+
+- [ ] **Step 3: Create C++ implementation skeleton**
+
+Implementation must not ignore token. If networking is not implemented yet,
+`startLoopback` must return false when token is empty and must store the token
+only in memory.
+
+- [ ] **Step 4: Add release-boundary documentation check**
+
+Add a lightweight test or documented verification command that greps the bridge
+files for `ENABLE_RVR_V3_TEST_BRIDGE` and fails if the guard is missing.
+
+## Task 13: Final Verification And Documentation Sync
+
+**Files:**
+- Modify: `README.md`
+- Modify: `docs/implementation-plan-v2.md`
+
+- [ ] **Step 1: Add README implementation status**
+
+README must point to V2:
+
+```text
+Implementation should follow docs/implementation-plan-v2.md.
+The older implementation-plan.md is retained as a superseded draft.
+```
+
+- [ ] **Step 2: Run full v3 tests**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pip install -r requirements.txt
+python -m pytest tests -q
+```
+
+Expected: all v3 tests pass.
+
+- [ ] **Step 3: Run CLI smoke checks**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+rvr-v3 validate --automation-root templates --scenario scenario.yaml --locators locators.yaml --runtime-config runtime.example.yaml
+rvr-v3 observe --automation-root templates --fixture bridge-fixture.json --json
+```
+
+Expected: both commands exit 0.
+
+- [ ] **Step 4: Verify old surfaces are untouched**
+
+Run:
+
+```powershell
+git diff --quiet -- client-automation-testing client-automation-mapper docs
+if ($LASTEXITCODE -ne 0) { throw "Unexpected diff in old surfaces" }
+```
+
+Expected: command completes without throwing.
+
+- [ ] **Step 5: Run whitespace check**
+
+Run:
+
+```powershell
+git diff --check
+```
+
+Expected: exits 0.
+
+## Self-Review
+
+Spec coverage:
+
+- V3-D001 and V3-D020: Tasks 4 and 10.
+- V3-D002 and V3-D008: Tasks 3, 6, 7, and 9.
+- V3-D003 and V3-D010: Task 12.
+- V3-D004, V3-D012, and V3-D013: Tasks 7, 8, and 9.
+- V3-D005, V3-D015, and V3-D016: Tasks 2, 3, 8, and templates.
+- V3-D006: Task 5.
+- V3-D007: Task 3.
+- V3-D009: Task 1.
+- V3-D011 and V3-D019: Tasks 7, 10, 11, and 13.
+- V3-D014: Tasks 1, 3, 6, 7, 8, 9, and 11.
+- V3-D017 and V3-D018: Task 9.
+
+Review feedback coverage:
+
+- Missing `explore`/`run`: Task 7.
+- Bypassable review: Task 9.
+- Cleanup contradiction: Task 3.
+- Fake `act`: Tasks 4 and 6.
+- Weak validation: Task 3.
+- CLI/automation-root mismatch: Tasks 1 and 2.
+- Packaging/PYTHONPATH: Task 1.
+- Bridge security: Task 10 and Task 12.
+- Evidence leakage: Task 5 and Task 8.
+- Fixture/live split: Task 11.
+
+Placeholder scan:
+
+- No placeholder markers are used.
+- Each task has explicit files, tests, implementation requirements, commands,
+  and expected outcomes.

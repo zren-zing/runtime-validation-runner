@@ -1,0 +1,27 @@
+apiVersion: runtime-validation-runner-v3/v1
+kind: LocatorSet
+metadata:
+  app: <app-id>
+  owner: <owner-team>
+
+locators:
+  page.login:
+    intent: Login page root.
+    bridge:
+      testId: page.login
+      role: page
+      page: page.login
+      review:
+        state: generated
+        reviewer: <reviewer-id>
+
+  login.username:
+    intent: Username input.
+    bridge:
+      testId: login.username
+      role: input
+      sensitive: false
+      page: page.login
+      review:
+        state: generated
+        reviewer: <reviewer-id>

@@ -1,10 +1,12 @@
 # Runtime Validation Runner
 
-This repository contains three related automation skills:
+This repository contains four automation skill surfaces:
 
 - `runtime-validation-runner-v2`: legacy Windows UIA runtime validation runner.
 - `client-automation-testing`: newer scenario validation and execution tooling.
 - `client-automation-mapper`: newer automation map generation tooling.
+- `runtime-validation-runner-v3`: standalone Qt/QML Testability Bridge plus
+  agent observe-plan-act design.
 
 This README documents the current `runtime-validation-runner-v2` layout in this
 repository. Do not use older `.claude/skills/...` paths with this checkout.
@@ -79,6 +81,13 @@ See:
 ```text
 runtime-validation-runner-v2/references/ACCESSIBLE.md
 ```
+
+## V3 Bridge Runner
+
+The v3 bridge runner is intentionally independent from `client-automation-*`.
+Its design lives under:
+
+- [runtime-validation-runner-v3](./runtime-validation-runner-v3/README.md)
 
 ## Tests
 
