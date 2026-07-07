@@ -29,17 +29,110 @@ def build_parser() -> argparse.ArgumentParser:
     for command in COMMANDS:
         command_parser = subparsers.add_parser(
             command,
-            help=f"{command} is reserved for a later implementation task.",
+            help=_help_for_command(command),
         )
-        add_common_options(command_parser)
+        add_options_for_command(command_parser, command)
         command_parser.set_defaults(
-            handler=handle_validate if command == "validate" else handle_not_implemented
+            handler=_handler_for_command(command)
         )
 
     return parser
 
 
-def add_common_options(parser: argparse.ArgumentParser) -> None:
+def _help_for_command(command: str) -> str:
+    if command == "validate":
+        return "Validate scenario, locator, and runtime config documents."
+    if command == "observe":
+        return "Observe fixture state and write sanitized evidence."
+    if command == "act":
+        return "Dispatch one fixture action with safety gates."
+    if command == "explore":
+        return "Explore one deterministic fixture-planned action."
+    if command == "run":
+        return "Run a reviewed scenario against fixture proof."
+    return f"{command} is reserved for a later implementation task."
+
+
+def _handler_for_command(command: str):
+    if command == "validate":
+        return handle_validate
+    if command == "observe":
+        return handle_observe
+    if command == "act":
+        return handle_act
+    if command == "explore":
+        return handle_explore
+    if command == "run":
+        return handle_run
+    return handle_not_implemented
+
+
+def add_options_for_command(parser: argparse.ArgumentParser, command: str) -> None:
+    if command == "validate":
+        add_validate_options(parser)
+    elif command == "observe":
+        add_observe_options(parser)
+    elif command == "act":
+        add_act_options(parser)
+    elif command == "explore":
+        add_explore_options(parser)
+    elif command == "run":
+        add_run_options(parser)
+    else:
+        add_unimplemented_options(parser)
+
+
+def add_json_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--json", action="store_true", dest="as_json")
+
+
+def add_validate_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--automation-root")
+    parser.add_argument("--scenario")
+    parser.add_argument("--locators")
+    parser.add_argument("--runtime-config")
+    add_json_option(parser)
+
+
+def add_observe_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--automation-root")
+    parser.add_argument("--output-dir")
+    parser.add_argument("--fixture")
+    add_json_option(parser)
+
+
+def add_act_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--automation-root")
+    parser.add_argument("--locators")
+    parser.add_argument("--target")
+    parser.add_argument("--action")
+    parser.add_argument("--postcondition")
+    parser.add_argument("--output-dir")
+    parser.add_argument("--fixture")
+    add_json_option(parser)
+
+
+def add_explore_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--automation-root")
+    parser.add_argument("--goal")
+    parser.add_argument("--locators")
+    parser.add_argument("--output-dir")
+    parser.add_argument("--fixture")
+    add_json_option(parser)
+
+
+def add_run_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--automation-root")
+    parser.add_argument("--scenario")
+    parser.add_argument("--locators")
+    parser.add_argument("--runtime-config")
+    parser.add_argument("--output-dir")
+    parser.add_argument("--fixture")
+    parser.add_argument("--proof-mode", choices=("fixture",), default="fixture")
+    add_json_option(parser)
+
+
+def add_unimplemented_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--automation-root")
     parser.add_argument("--scenario")
     parser.add_argument("--locators")
@@ -48,7 +141,7 @@ def add_common_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--fixture")
     parser.add_argument("--bridge-url")
     parser.add_argument("--token-env")
-    parser.add_argument("--json", action="store_true", dest="as_json")
+    add_json_option(parser)
 
 
 def handle_not_implemented(args: argparse.Namespace) -> int:
@@ -107,6 +200,146 @@ def _print_validation_result(
         print("Validation passed")
     else:
         print(f"Validation failed: {error}", file=sys.stderr)
+    return status
+
+
+def handle_observe(args: argparse.Namespace) -> int:
+    from rvr_v3.runner import observe, print_runner_error
+
+    missing = [
+        name
+        for name in ("automation_root", "fixture", "output_dir")
+        if not getattr(args, name)
+    ]
+    if missing:
+        return _print_command_error(
+            args,
+            f"Missing required option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}",
+            status=2,
+        )
+
+    try:
+        result = observe(
+            automation_root=args.automation_root,
+            fixture=args.fixture,
+            output_dir=args.output_dir,
+        )
+    except Exception as error:
+        return print_runner_error(error, as_json=args.as_json, command="observe")
+
+    return _print_command_success(args, "observe", result)
+
+
+def handle_act(args: argparse.Namespace) -> int:
+    from rvr_v3.runner import act, print_runner_error
+
+    missing = [
+        name
+        for name in ("automation_root", "locators", "target", "action", "fixture", "output_dir")
+        if not getattr(args, name)
+    ]
+    if missing:
+        return _print_command_error(
+            args,
+            f"Missing required option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}",
+            status=2,
+        )
+
+    try:
+        result = act(
+            automation_root=args.automation_root,
+            locators=args.locators,
+            target=args.target,
+            action=args.action,
+            fixture=args.fixture,
+            output_dir=args.output_dir,
+            postcondition=args.postcondition,
+        )
+    except Exception as error:
+        return print_runner_error(error, as_json=args.as_json, command="act")
+
+    return _print_command_success(args, "act", result)
+
+
+def handle_explore(args: argparse.Namespace) -> int:
+    from rvr_v3.runner import explore, print_runner_error
+
+    missing = [
+        name
+        for name in ("automation_root", "goal", "locators", "fixture", "output_dir")
+        if not getattr(args, name)
+    ]
+    if missing:
+        return _print_command_error(
+            args,
+            f"Missing required option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}",
+            status=2,
+        )
+
+    try:
+        result = explore(
+            automation_root=args.automation_root,
+            goal=args.goal,
+            locators=args.locators,
+            fixture=args.fixture,
+            output_dir=args.output_dir,
+        )
+    except Exception as error:
+        return print_runner_error(error, as_json=args.as_json, command="explore")
+
+    return _print_command_success(args, "explore", result)
+
+
+def handle_run(args: argparse.Namespace) -> int:
+    from rvr_v3.runner import print_runner_error, run
+
+    missing = [
+        name
+        for name in ("automation_root", "scenario", "locators", "runtime_config", "fixture", "output_dir")
+        if not getattr(args, name)
+    ]
+    if missing:
+        return _print_command_error(
+            args,
+            f"Missing required option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}",
+            status=2,
+        )
+    if args.proof_mode != "fixture":
+        return _print_command_error(
+            args,
+            "Task 7 run supports only fixture proof mode",
+            status=2,
+        )
+
+    try:
+        result = run(
+            automation_root=args.automation_root,
+            scenario=args.scenario,
+            locators=args.locators,
+            runtime_config=args.runtime_config,
+            fixture=args.fixture,
+            output_dir=args.output_dir,
+            proof_mode=args.proof_mode,
+        )
+    except Exception as error:
+        return print_runner_error(error, as_json=args.as_json, command="run")
+
+    return _print_command_success(args, "run", result)
+
+
+def _print_command_success(args: argparse.Namespace, command: str, result: dict[str, object]) -> int:
+    if args.as_json:
+        print(json.dumps({"ok": True, "command": command, **result}))
+    else:
+        print(f"{command} passed")
+    return 0
+
+
+def _print_command_error(args: argparse.Namespace, message: str, *, status: int) -> int:
+    if args.as_json:
+        print(json.dumps({"ok": False, "command": args.command, "error": message}))
+    else:
+        print(f"{args.command} failed: {message}", file=sys.stderr)
     return status
 
 
