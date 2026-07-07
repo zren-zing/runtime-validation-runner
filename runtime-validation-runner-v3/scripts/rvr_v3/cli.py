@@ -54,6 +54,8 @@ def _help_for_command(command: str) -> str:
         return "Export generated scenario and locator drafts from a trace."
     if command == "review":
         return "Promote generated scenario and locator artifacts after structured review gates."
+    if command == "release-gate":
+        return "Evaluate reviewed fixture or live proof before release."
     return f"{command} is reserved for a later implementation task."
 
 
@@ -72,6 +74,8 @@ def _handler_for_command(command: str):
         return handle_export
     if command == "review":
         return handle_review
+    if command == "release-gate":
+        return handle_release_gate
     return handle_not_implemented
 
 
@@ -90,6 +94,8 @@ def add_options_for_command(parser: argparse.ArgumentParser, command: str) -> No
         add_export_options(parser)
     elif command == "review":
         add_review_options(parser)
+    elif command == "release-gate":
+        add_release_gate_options(parser)
     else:
         add_unimplemented_options(parser)
 
@@ -159,6 +165,19 @@ def add_review_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--trace")
     parser.add_argument("--uniqueness-proof")
     parser.add_argument("--reviewed-at")
+    add_json_option(parser)
+
+
+def add_release_gate_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--automation-root")
+    parser.add_argument("--scenario")
+    parser.add_argument("--locators")
+    parser.add_argument("--runtime-config")
+    parser.add_argument("--fixture")
+    parser.add_argument("--output-dir")
+    parser.add_argument("--latest-run-dir")
+    parser.add_argument("--live-success-record")
+    parser.add_argument("--require-live", action="store_true")
     add_json_option(parser)
 
 
@@ -422,6 +441,46 @@ def handle_review(args: argparse.Namespace) -> int:
         return _print_command_error(args, str(error), status=1)
 
     return _print_command_success(args, "review", result)
+
+
+def handle_release_gate(args: argparse.Namespace) -> int:
+    from rvr_v3.loader import LoadError
+    from rvr_v3.release_gate import ReleaseGateError, release_gate
+    from rvr_v3.runner import RunnerError
+    from rvr_v3.validation import ValidationError
+
+    missing = [
+        name
+        for name in ("automation_root", "scenario", "locators", "runtime_config", "fixture", "output_dir")
+        if not getattr(args, name)
+    ]
+    if missing:
+        return _print_command_error(
+            args,
+            f"Missing required option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}",
+            status=2,
+        )
+
+    try:
+        result = release_gate(
+            automation_root=args.automation_root,
+            scenario=args.scenario,
+            locators=args.locators,
+            runtime_config=args.runtime_config,
+            fixture=args.fixture,
+            output_dir=args.output_dir,
+            require_live=args.require_live,
+            live_success_record=args.live_success_record,
+            latest_run_dir=args.latest_run_dir,
+        )
+    except (ReleaseGateError, RunnerError) as error:
+        return _print_command_error(args, str(error), status=error.status)
+    except (LoadError, ValidationError) as error:
+        return _print_command_error(args, str(error), status=1)
+    except Exception as error:
+        return _print_command_error(args, str(error), status=1)
+
+    return _print_command_success(args, "release-gate", result)
 
 
 def _print_command_success(args: argparse.Namespace, command: str, result: dict[str, object]) -> int:

@@ -918,7 +918,7 @@ to stable `JsonRpcError` instances. Final verification passed with 65 tests in
 - Modify: `scripts/rvr_v3/cli.py`
 - Test: `tests/test_release_gate.py`
 
-- [ ] **Step 1: Add failing release gate tests**
+- [x] **Step 1: Add failing release gate tests**
 
 Required tests:
 
@@ -930,7 +930,7 @@ test_live_success_record_must_match_scenario_hash
 test_live_success_record_must_match_locator_hash
 ```
 
-- [ ] **Step 2: Implement `release-gate`**
+- [x] **Step 2: Implement `release-gate`**
 
 `release-gate` must:
 
@@ -942,7 +942,7 @@ fail --require-live unless proofMode is live and executionStatus passed
 verify scenario and locator hashes match
 ```
 
-- [ ] **Step 3: Verify**
+- [x] **Step 3: Verify**
 
 Run:
 
@@ -952,6 +952,15 @@ python -m pytest tests/test_release_gate.py -q
 ```
 
 Expected: tests pass.
+
+Task 11 implementation note: completed with TDD. The initial release gate
+tests failed because `release-gate` still used the placeholder handler. The
+implemented gate reads reviewed scenario and locator documents, validates
+current review-stamp hashes, runs fixture proof when no run record is supplied,
+accepts a provided live success record or explicit latest run directory,
+enforces `--require-live` with live `executionStatus: passed`, verifies current
+scenario and locator hashes, and writes `release-gate-result.json`. Final
+verification passed with 7 tests in `tests/test_release_gate.py`.
 
 ## Task 12: C++/Qt Bridge Skeleton And Boundary Checks
 
