@@ -34,6 +34,7 @@ only for bounded reasoning tasks.
 Use this default sequence for v3 work:
 
 ```powershell
+rvr-v3 author --automation-root <root> --goal "<natural language goal>" --locators <locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir> --subagent-script <subagent-script.jsonl> --json
 rvr-v3 validate --automation-root <root> --scenario <scenario-yaml> --locators <locators-yaml> --runtime-config <runtime-config-yaml>
 rvr-v3 observe --automation-root <root> --fixture <bridge-fixture.json> --output-dir <output-dir> --json
 rvr-v3 explore --automation-root <root> --goal "<goal>" --locators <locators-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir>
@@ -45,8 +46,24 @@ rvr-v3 release-gate --automation-root <root> --scenario <reviewed-scenario-yaml>
 ```
 
 Use `validate` before `run`, `review`, or `release-gate`. Use `observe` and
-`act` for single-step diagnosis. Use `explore` only for authoring generated
-drafts; use `run` for reviewed regression scenarios.
+`act` for single-step diagnosis. Use `author` as the primary natural-language
+SubAgent workflow for generated drafts. Use `explore` only as deterministic
+fixture smoke for the legacy one-step planner; use `run` for reviewed
+regression scenarios.
+
+## Skill Runtime Adapter
+
+When real SubAgent capability is available, do not pass arbitrary LLM text to
+the CLI. Use this handshake:
+
+1. Read the current `author` workflow state from the runner transcript.
+2. Dispatch `scenario-explorer` with the sanitized observation and user goal.
+3. Pass only the returned JSON object to the runner contract layer.
+4. Let the runner validate JSON and execute the bounded command plan.
+5. Repeat until complete or blocked.
+
+The deterministic `--subagent-script` adapter is for fixture tests and CI. The
+skill runtime owns live SubAgent dispatch and must use the same JSON contract.
 
 ## SubAgent Dispatch
 

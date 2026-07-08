@@ -14,17 +14,21 @@ scenarios, and export reviewed artifacts.
 
 ## Command Set
 
-The first CLI has seven commands:
+The first CLI has nine commands:
 
+<!-- COMMANDS:START -->
 ```text
 validate
 observe
 act
+author
 explore
 run
 export
 review
+release-gate
 ```
+<!-- COMMANDS:END -->
 
 ## validate
 
@@ -66,20 +70,43 @@ Responsibilities:
 `act` is the debugging surface for the observe-plan-act loop. It should not run
 multi-step scenarios.
 
+## author
+
+Run a natural-language goal through a deterministic SubAgent JSONL adapter.
+
+Responsibilities:
+
+- Observe current fixture state through the runner.
+- Send only sanitized observations and trace summaries to `scenario-explorer`.
+- Validate every SubAgent JSON object with the contract layer.
+- Execute `act`, `observe`, and `export` command plans through runner/export gates.
+- Stop without generated artifacts on blocked or malformed SubAgent output.
+- Write a sanitized workflow transcript and export-compatible `ActionTrace`.
+
+Command shape:
+
+```text
+rvr-v3 author --automation-root <root> --goal "<natural language goal>" --locators <locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture-json> --output-dir <output-dir> --subagent-script <jsonl> [--max-iterations <n>] [--json]
+```
+
+`--subagent-script` is a deterministic JSONL adapter for tests and fixture CI.
+It does not call a real LLM.
+
 ## explore
 
-Run a natural-language scenario through the skill/SubAgent observe-plan-act
-workflow.
+Run a deterministic fixture smoke for the legacy one-step planner.
 
 Responsibilities:
 
 - Observe current state.
-- Ask the model or SubAgent for one next action.
+- Resolve one built-in fixture plan for the supplied goal.
 - Execute through the runner safety gates.
 - Observe again and verify.
 - Stop on ambiguity, policy violation, failed postcondition, or completion.
 - Write a full action trace.
 
+`author` is the primary natural-language SubAgent workflow. `explore` remains a
+fixture smoke/debugging surface until it delegates to the same workflow.
 Exploration output is generated draft material, not reviewed CI truth.
 
 ## run

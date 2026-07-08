@@ -7,6 +7,7 @@ from typing import Any
 API_VERSION = "runtime-validation-runner-v3/v1"
 SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 EXTENSION_FIELDS = {"metadata"}
+SUPPORTED_SCENARIO_ACTIONS = {"focus", "click", "toggle"}
 
 
 class ContractError(ValueError):
@@ -50,7 +51,9 @@ def _validate_scenario_explorer(payload: dict[str, object]) -> None:
     allowed = {"status", "reason", *EXTENSION_FIELDS}
     if status == "next-action":
         allowed.update({"action", "target", "postcondition"})
-        _required_string(payload, "action")
+        action = _required_string(payload, "action")
+        if action not in SUPPORTED_SCENARIO_ACTIONS:
+            raise ContractError(f"Unsupported scenario-explorer action: {action}")
         _required_string(payload, "target")
         _required_mapping(payload, "postcondition")
         _required_string(payload, "reason")

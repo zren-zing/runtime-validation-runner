@@ -11,6 +11,7 @@ COMMANDS = (
     "validate",
     "observe",
     "act",
+    "author",
     "explore",
     "run",
     "export",
@@ -46,6 +47,8 @@ def _help_for_command(command: str) -> str:
         return "Observe fixture state and write sanitized evidence."
     if command == "act":
         return "Dispatch one fixture action with safety gates."
+    if command == "author":
+        return "Author a generated scenario through a deterministic SubAgent JSONL workflow."
     if command == "explore":
         return "Explore one deterministic fixture-planned action."
     if command == "run":
@@ -66,6 +69,8 @@ def _handler_for_command(command: str):
         return handle_observe
     if command == "act":
         return handle_act
+    if command == "author":
+        return handle_author
     if command == "explore":
         return handle_explore
     if command == "run":
@@ -86,6 +91,8 @@ def add_options_for_command(parser: argparse.ArgumentParser, command: str) -> No
         add_observe_options(parser)
     elif command == "act":
         add_act_options(parser)
+    elif command == "author":
+        add_author_options(parser)
     elif command == "explore":
         add_explore_options(parser)
     elif command == "run":
@@ -127,6 +134,18 @@ def add_act_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--postcondition")
     parser.add_argument("--output-dir")
     parser.add_argument("--fixture")
+    add_json_option(parser)
+
+
+def add_author_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--automation-root")
+    parser.add_argument("--goal")
+    parser.add_argument("--locators")
+    parser.add_argument("--runtime-config")
+    parser.add_argument("--fixture")
+    parser.add_argument("--output-dir")
+    parser.add_argument("--subagent-script")
+    parser.add_argument("--max-iterations", type=int, default=8)
     add_json_option(parser)
 
 
@@ -308,6 +327,52 @@ def handle_act(args: argparse.Namespace) -> int:
         return print_runner_error(error, as_json=args.as_json, command="act")
 
     return _print_command_success(args, "act", result)
+
+
+def handle_author(args: argparse.Namespace) -> int:
+    from rvr_v3.loader import LoadError
+    from rvr_v3.subagent_workflow import JsonlSubAgentIO, WorkflowError, author
+
+    missing = [
+        name
+        for name in (
+            "automation_root",
+            "goal",
+            "locators",
+            "runtime_config",
+            "fixture",
+            "output_dir",
+            "subagent_script",
+        )
+        if not getattr(args, name)
+    ]
+    if missing:
+        return _print_command_error(
+            args,
+            f"Missing required option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}",
+            status=2,
+        )
+
+    try:
+        script = _resolve_cli_path(args.automation_root, args.subagent_script)
+        result = author(
+            automation_root=args.automation_root,
+            goal=args.goal,
+            locators=args.locators,
+            runtime_config=args.runtime_config,
+            fixture=args.fixture,
+            output_dir=args.output_dir,
+            subagent_io=JsonlSubAgentIO(script),
+            max_iterations=args.max_iterations,
+        )
+    except LoadError as error:
+        return _print_command_error(args, str(error), status=2)
+    except WorkflowError as error:
+        return _print_command_error(args, str(error), status=error.status)
+    except Exception as error:
+        return _print_command_error(args, str(error), status=1)
+
+    return _print_command_success(args, "author", result)
 
 
 def handle_explore(args: argparse.Namespace) -> int:
@@ -497,6 +562,17 @@ def _print_command_error(args: argparse.Namespace, message: str, *, status: int)
     else:
         print(f"{args.command} failed: {message}", file=sys.stderr)
     return status
+
+
+def _resolve_cli_path(automation_root: str | Path, path: str | Path) -> Path:
+    from rvr_v3.loader import LoadError
+
+    root = Path(automation_root).resolve()
+    requested = Path(path)
+    target = requested.resolve() if requested.is_absolute() else (root / requested).resolve()
+    if not target.is_relative_to(root):
+        raise LoadError(f"Path escapes automation root: {requested.as_posix()}")
+    return target
 
 
 def main(argv: Sequence[str] | None = None) -> int:

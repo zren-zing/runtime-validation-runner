@@ -117,6 +117,24 @@ def test_scenario_explorer_next_action_translates_to_act_plan() -> None:
     }
 
 
+@pytest.mark.parametrize("action", ["type", "select"])
+def test_scenario_explorer_rejects_unsupported_runner_action(action: str) -> None:
+    payload = {
+        "status": "next-action",
+        "action": action,
+        "target": "login.username",
+        "reason": "Username input is visible and enabled.",
+        "postcondition": {
+            "target": "login.username",
+            "property": "value",
+            "equals": "alice",
+        },
+    }
+
+    with pytest.raises(ContractError, match="Unsupported scenario-explorer action"):
+        validate_subagent_output("scenario-explorer", payload)
+
+
 def test_safety_reviewer_translates_passed_report_to_review_plan() -> None:
     payload = {
         "apiVersion": "runtime-validation-runner-v3/v1",
