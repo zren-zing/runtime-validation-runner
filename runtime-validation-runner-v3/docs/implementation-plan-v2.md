@@ -2057,7 +2057,7 @@ Implementation note:
 - Test: `tests/test_skill_architecture.py`
 - Test: `tests/test_author_e2e.py`
 
-- [ ] **Step 1: Add architecture regression tests**
+- [x] **Step 1: Add architecture regression tests**
 
 Required tests:
 
@@ -2068,7 +2068,7 @@ test_no_docs_claim_manual_artifact_preparation_is_required_for_author
 test_subagent_contracts_are_consumed_by_workflow_tests
 ```
 
-- [ ] **Step 2: Run local full verification**
+- [x] **Step 2: Run local full verification**
 
 Run:
 
@@ -2081,7 +2081,7 @@ git diff --check
 
 Expected: all checks pass.
 
-- [ ] **Step 3: Run consumer fixture smoke in unifiedpromax**
+- [x] **Step 3: Run consumer fixture smoke in unifiedpromax**
 
 Use the consuming project:
 
@@ -2102,7 +2102,7 @@ releaseReady is false for fixture proof
 no raw secret values appear in sanitized artifacts or workflow transcript
 ```
 
-- [ ] **Step 4: Update self-review coverage**
+- [x] **Step 4: Update self-review coverage**
 
 Append a final self-review section mapping:
 
@@ -2117,6 +2117,21 @@ consumer smoke: Task 22
 
 Expected: the implementation plan explicitly covers the original
 natural-language + SubAgent + CLI + generated artifacts architecture.
+
+Implementation note:
+
+- Added architecture regression tests for the primary `author` entry, current
+  CLI command documentation, no manual generated-artifact preparation claims,
+  and workflow consumption of SubAgent contracts.
+- Ran local full verification with `python -m pytest tests -q`, skill quick
+  validation, and `git diff --check`.
+- Ran consumer fixture smoke in
+  `E:\SuperClientProAICoding\unifiedpromax` with `rvr-v3 author
+  --bootstrap-locators`; generated candidates, drafts, safety review,
+  uniqueness proof, reviewed fixture run, and release gate artifacts were
+  produced under `runtime-validation/build/rvr-v3`.
+- Verified fixture smoke `releaseReady: false` and no raw smoke secret strings
+  in sanitized build artifacts.
 
 ## Self-Review
 
@@ -2146,6 +2161,12 @@ Review feedback coverage:
 - Bridge security: Task 10 and Task 12.
 - Evidence leakage: Task 5 and Task 8.
 - Fixture/live split: Task 11.
+- SubAgent entry: Tasks 14-16.
+- Generated artifacts without manual preparation: Tasks 16-20A.
+- Uniqueness proof closure: Task 17.
+- Safety and failure artifacts: Tasks 18-19.
+- Fixture/live split and release readiness: Task 21.
+- Consumer smoke: Task 22.
 
 Placeholder scan:
 

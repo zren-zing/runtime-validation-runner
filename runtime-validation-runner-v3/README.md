@@ -95,8 +95,10 @@ Qt/QML desktop application
 - [Implementation plan V2](./docs/implementation-plan-v2.md)
 - [Implementation plan adversarial review](./docs/implementation-plan-adversarial-review.md)
 
-Starter templates live under `templates/`. Copy them into a consuming
-application's `runtime-validation/` directory before editing or reviewing them.
+Starter templates live under `templates/` as references. The preferred path is
+`rvr-v3 author` with `--bootstrap-locators`, which generates draft artifacts in
+the consuming application's `runtime-validation/` tree without requiring users
+to copy or hand-prepare generated files first.
 
 ## Implementation Status
 

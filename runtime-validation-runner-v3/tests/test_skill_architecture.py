@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 import yaml
+
+from rvr_v3.cli import COMMANDS
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "SKILL.md"
+README = ROOT / "README.md"
+RUNNER_CLI = ROOT / "docs" / "runner-cli.md"
 OPENAI_YAML = ROOT / "agents" / "openai.yaml"
 SUBAGENT_ROOT = ROOT / "references" / "subagents"
 SUBAGENTS = ("scenario-explorer", "safety-reviewer", "failure-diagnoser")
@@ -78,3 +83,62 @@ def test_skill_forbids_subagents_from_bypassing_runner() -> None:
     assert "SubAgents must not call the Qt bridge directly." in text
     assert "SubAgents must not write `review.state: reviewed` directly." in text
     assert "Only `rvr-v3 review` may promote generated artifacts." in text
+
+
+def test_skill_documents_author_as_primary_natural_language_entry() -> None:
+    text = SKILL.read_text(encoding="utf-8")
+    workflow = text.split("## Workflow", 1)[1]
+
+    assert "rvr-v3 author --automation-root <root> --goal" in workflow
+    assert workflow.index("rvr-v3 author --automation-root <root> --goal") < workflow.index(
+        "Manual validate/observe/act/export/review/run commands"
+    )
+    assert "Use `author` as the primary natural-language" in text
+    assert "--bootstrap-locators" in text
+
+
+def test_runner_cli_docs_list_current_commands() -> None:
+    text = RUNNER_CLI.read_text(encoding="utf-8")
+    match = re.search(
+        r"<!-- COMMANDS:START -->\s*```text\n(.*?)\n```\s*<!-- COMMANDS:END -->",
+        text,
+        re.DOTALL,
+    )
+
+    assert match is not None
+    documented = tuple(line.strip() for line in match.group(1).splitlines() if line.strip())
+    assert documented == COMMANDS
+
+
+def test_no_docs_claim_manual_artifact_preparation_is_required_for_author() -> None:
+    docs = {
+        "README.md": README.read_text(encoding="utf-8").lower(),
+        "SKILL.md": SKILL.read_text(encoding="utf-8").lower(),
+        "docs/runner-cli.md": RUNNER_CLI.read_text(encoding="utf-8").lower(),
+    }
+    forbidden_phrases = (
+        "manually prepare generated",
+        "manual artifact preparation",
+        "hand-author generated",
+        "handwrite generated",
+        "user must prepare generated",
+        "user must create generated",
+    )
+
+    for path, text in docs.items():
+        for phrase in forbidden_phrases:
+            assert phrase not in text, f"{path} still contains {phrase!r}"
+
+
+def test_subagent_contracts_are_consumed_by_workflow_tests() -> None:
+    workflow_tests = [
+        ROOT / "tests" / "test_author_e2e.py",
+        ROOT / "tests" / "test_safety_review_workflow.py",
+        ROOT / "tests" / "test_failure_diagnostics_workflow.py",
+        ROOT / "tests" / "test_subagent_contracts.py",
+    ]
+    combined = "\n".join(path.read_text(encoding="utf-8") for path in workflow_tests)
+
+    assert "from rvr_v3.subagent_contracts import" in combined
+    for role in SUBAGENTS:
+        assert role in combined
