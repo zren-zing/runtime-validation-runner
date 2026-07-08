@@ -1851,7 +1851,7 @@ Implementation note:
 - Modify: `SKILL.md`
 - Modify: `docs/runner-cli.md`
 
-- [ ] **Step 1: Add failing bootstrap tests**
+- [x] **Step 1: Add failing bootstrap tests**
 
 Required tests:
 
@@ -1863,7 +1863,7 @@ test_author_can_start_with_locator_candidates_instead_of_reviewed_locators
 test_author_does_not_require_user_to_handwrite_generated_locator_artifacts
 ```
 
-- [ ] **Step 2: Implement candidate extraction**
+- [x] **Step 2: Implement candidate extraction**
 
 Create:
 
@@ -1888,7 +1888,7 @@ fail on duplicate visible candidates with the same stable identity
 do not promote anything to reviewed
 ```
 
-- [ ] **Step 3: Add CLI entry**
+- [x] **Step 3: Add CLI entry**
 
 Add:
 
@@ -1900,7 +1900,7 @@ rvr-v3 bootstrap-locators \
   [--json]
 ```
 
-- [ ] **Step 4: Integrate with author workflow**
+- [x] **Step 4: Integrate with author workflow**
 
 `author` may accept either:
 
@@ -1913,7 +1913,7 @@ When `--bootstrap-locators` is used, `author` creates generated locator
 candidates first, uses them for exploration, and still requires
 `prove-locators` plus `review` before any locator becomes reviewed.
 
-- [ ] **Step 5: Verify**
+- [x] **Step 5: Verify**
 
 Run:
 
@@ -1927,6 +1927,22 @@ python -m pytest tests -q
 Expected: the workflow can start from natural-language goal plus observable
 bridge state and does not require the user to hand-author generated locator
 artifacts.
+
+Implementation note:
+
+- Added `bootstrap-locators` and `bootstrap_locators(...)` to generate
+  fixture-backed locator candidates from visible current-page bridge elements.
+- Integrated `author --bootstrap-locators` as the alternative to `--locators`;
+  bootstrap candidates are used only for exploration/action safety and remain
+  generated draft material.
+- The author lane still exports run-specific generated locators, runs
+  `safety-reviewer`, proves uniqueness, and promotes only through `review`.
+- Updated skill/CLI/README docs so projects without an existing locator catalog
+  can start from natural language plus observable bridge state.
+- Verified with spec review, focused Task 20A tests,
+  `python -m pytest tests -q`,
+  `python C:/Users/HP/.codex/skills/.system/skill-creator/scripts/quick_validate.py runtime-validation-runner-v3`,
+  and `git diff --check`.
 
 ## Task 21: Live Bridge Backend Main Path
 

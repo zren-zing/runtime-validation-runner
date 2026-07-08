@@ -26,11 +26,19 @@ Start with natural-language artifact authoring:
 rvr-v3 author --automation-root <root> --goal "<goal>" --locators <locators> --runtime-config <runtime-config> --fixture <fixture> --output-dir build/rvr-v3 --generated-output-dir generated --subagent-script <subagent-script.jsonl>
 ```
 
+If the project does not have a locator catalog yet, bootstrap candidates from
+the current fixture tree and let author use them for exploration:
+
+```powershell
+rvr-v3 author --automation-root <root> --goal "<goal>" --bootstrap-locators --runtime-config <runtime-config> --fixture <fixture> --output-dir build/rvr-v3 --generated-output-dir generated --subagent-script <subagent-script.jsonl>
+```
+
 The skill runtime adapter may omit this CLI fixture adapter parameter when it
 dispatches real SubAgents directly; bare CLI/CI uses --subagent-script.
 
 The author lane observes the fixture, asks `scenario-explorer` for bounded next
-actions, exports generated scenario and locator drafts, requests
+actions, optionally creates generated locator candidates, exports generated
+scenario and locator drafts, requests
 `safety-reviewer`, proves locator uniqueness, promotes only through
 `rvr-v3 review`, runs the reviewed fixture scenario, and writes a fixture
 release gate result with `releaseReady: false`.

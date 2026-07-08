@@ -11,6 +11,7 @@ COMMANDS = (
     "validate",
     "observe",
     "act",
+    "bootstrap-locators",
     "author",
     "explore",
     "run",
@@ -50,6 +51,8 @@ def _help_for_command(command: str) -> str:
         return "Observe fixture state and write sanitized evidence."
     if command == "act":
         return "Dispatch one fixture action with safety gates."
+    if command == "bootstrap-locators":
+        return "Generate fixture locator candidates from the current bridge tree."
     if command == "author":
         return "Author a generated scenario through a deterministic SubAgent JSONL workflow."
     if command == "explore":
@@ -78,6 +81,8 @@ def _handler_for_command(command: str):
         return handle_observe
     if command == "act":
         return handle_act
+    if command == "bootstrap-locators":
+        return handle_bootstrap_locators
     if command == "author":
         return handle_author
     if command == "explore":
@@ -106,6 +111,8 @@ def add_options_for_command(parser: argparse.ArgumentParser, command: str) -> No
         add_observe_options(parser)
     elif command == "act":
         add_act_options(parser)
+    elif command == "bootstrap-locators":
+        add_bootstrap_locators_options(parser)
     elif command == "author":
         add_author_options(parser)
     elif command == "explore":
@@ -158,10 +165,18 @@ def add_act_options(parser: argparse.ArgumentParser) -> None:
     add_json_option(parser)
 
 
+def add_bootstrap_locators_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--automation-root")
+    parser.add_argument("--fixture")
+    parser.add_argument("--output-dir")
+    add_json_option(parser)
+
+
 def add_author_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--automation-root")
     parser.add_argument("--goal")
     parser.add_argument("--locators")
+    parser.add_argument("--bootstrap-locators", action="store_true")
     parser.add_argument("--runtime-config")
     parser.add_argument("--fixture")
     parser.add_argument("--output-dir")
@@ -378,6 +393,38 @@ def handle_act(args: argparse.Namespace) -> int:
     return _print_command_success(args, "act", result)
 
 
+def handle_bootstrap_locators(args: argparse.Namespace) -> int:
+    from rvr_v3.locator_bootstrap import LocatorBootstrapError, bootstrap_locators
+    from rvr_v3.loader import LoadError
+
+    missing = [
+        name
+        for name in ("automation_root", "fixture", "output_dir")
+        if not getattr(args, name)
+    ]
+    if missing:
+        return _print_command_error(
+            args,
+            f"Missing required option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}",
+            status=2,
+        )
+
+    try:
+        result = bootstrap_locators(
+            automation_root=args.automation_root,
+            fixture=args.fixture,
+            output_dir=args.output_dir,
+        )
+    except LocatorBootstrapError as error:
+        return _print_command_error(args, str(error), status=error.status)
+    except LoadError as error:
+        return _print_command_error(args, str(error), status=1)
+    except Exception as error:
+        return _print_command_error(args, str(error), status=1)
+
+    return _print_command_success(args, "bootstrap-locators", result)
+
+
 def handle_author(args: argparse.Namespace) -> int:
     from rvr_v3.loader import LoadError
     from rvr_v3.subagent_workflow import JsonlSubAgentIO, WorkflowError, author
@@ -387,7 +434,6 @@ def handle_author(args: argparse.Namespace) -> int:
         for name in (
             "automation_root",
             "goal",
-            "locators",
             "runtime_config",
             "fixture",
             "output_dir",
@@ -401,6 +447,12 @@ def handle_author(args: argparse.Namespace) -> int:
             f"Missing required option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}",
             status=2,
         )
+    if bool(args.locators) == bool(args.bootstrap_locators):
+        return _print_command_error(
+            args,
+            "Specify exactly one of --locators or --bootstrap-locators",
+            status=2,
+        )
 
     try:
         script = _resolve_cli_path(args.automation_root, args.subagent_script)
@@ -408,6 +460,7 @@ def handle_author(args: argparse.Namespace) -> int:
             automation_root=args.automation_root,
             goal=args.goal,
             locators=args.locators,
+            bootstrap_locators=args.bootstrap_locators,
             runtime_config=args.runtime_config,
             fixture=args.fixture,
             output_dir=args.output_dir,

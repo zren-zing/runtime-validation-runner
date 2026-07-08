@@ -37,6 +37,12 @@ Use this default sequence for v3 work:
 rvr-v3 author --automation-root <root> --goal "<goal>" --locators <locators> --runtime-config <runtime-config> --fixture <fixture> --output-dir build/rvr-v3 --generated-output-dir generated --subagent-script <subagent-script.jsonl>
 ```
 
+When no reviewed locator catalog exists yet, use bootstrap mode:
+
+```powershell
+rvr-v3 author --automation-root <root> --goal "<goal>" --bootstrap-locators --runtime-config <runtime-config> --fixture <fixture> --output-dir build/rvr-v3 --generated-output-dir generated --subagent-script <subagent-script.jsonl>
+```
+
 The skill runtime adapter may omit this CLI fixture adapter parameter when it
 dispatches real SubAgents directly; bare CLI/CI uses --subagent-script.
 
@@ -46,6 +52,7 @@ surfaces:
 ```powershell
 rvr-v3 validate --automation-root <root> --scenario <scenario-yaml> --locators <locators-yaml> --runtime-config <runtime-config-yaml>
 rvr-v3 observe --automation-root <root> --fixture <bridge-fixture.json> --output-dir <output-dir> --json
+rvr-v3 bootstrap-locators --automation-root <root> --fixture <bridge-fixture.json> --output-dir <generated-output-dir> --json
 rvr-v3 explore --automation-root <root> --goal "<goal>" --locators <locators-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir>
 rvr-v3 export --automation-root <root> --trace <trace-json> --output-dir <output-dir>
 rvr-v3 safety-review --automation-root <root> --scenario <generated-scenario-yaml> --locators <generated-locators-yaml> --trace <trace-json> --subagent-report <safety-report-json> --output-dir <review-output-dir> --json
@@ -59,7 +66,8 @@ rvr-v3 release-gate --automation-root <root> --scenario <reviewed-scenario-yaml>
 
 Use `validate` before `run`, `review`, or `release-gate`. Use `observe` and
 `act` for single-step diagnosis. Use `author` as the primary natural-language
-SubAgent workflow for generated drafts; in the fixture lane it exports drafts,
+SubAgent workflow for generated drafts; in the fixture lane it can bootstrap
+locator candidates from the current tree, exports drafts,
 requests `safety-reviewer`, writes `safety-review-report.json`, then generates
 `uniqueness-proof.json` only when safety status is `passed`, and returns
 `safetyReportPath` plus `proofPath`. If author fails at observe, act, export,
@@ -73,6 +81,10 @@ Manual `safety-review` and `prove-locators` are reference/debug surfaces for
 producing current artifacts before `review`. The safety report is hash-bound to
 the current trace, scenario, and locators; the review gate rejects stale
 scenario or locator hashes and does not require proof for unused locators.
+`bootstrap-locators` writes `generated-locator-candidates.yaml` with every
+candidate marked `generated`; it never promotes locators to reviewed. Use
+`prove-locators` plus `review` before treating any bootstrap candidate as
+reviewed CI truth.
 
 ## Skill runtime adapter contract
 

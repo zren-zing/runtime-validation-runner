@@ -14,13 +14,14 @@ scenarios, and export reviewed artifacts.
 
 ## Command Set
 
-The first CLI has twelve commands:
+The first CLI has thirteen commands:
 
 <!-- COMMANDS:START -->
 ```text
 validate
 observe
 act
+bootstrap-locators
 author
 explore
 run
@@ -73,6 +74,30 @@ Responsibilities:
 `act` is the debugging surface for the observe-plan-act loop. It should not run
 multi-step scenarios.
 
+## bootstrap-locators
+
+Generate a fixture-backed locator candidate catalog from the current bridge
+tree. The future live backend should expose the same reduced tree shape; fixture
+mode is enough for deterministic CI today.
+
+Responsibilities:
+
+- Read current fixture or live tree through the runner backend.
+- Extract stable `testId`, `objectName`, `page`, and `role` candidates from
+  visible current-page elements.
+- Write `generated-locator-candidates.yaml`.
+- Mark every candidate `review.state: generated`.
+- Fail before writing artifacts when visible candidates duplicate the same
+  stable identity.
+- Never promote candidates to `reviewed`.
+- Avoid raw restricted evidence and secret values in generated artifacts.
+
+Command shape:
+
+```text
+rvr-v3 bootstrap-locators --automation-root <root> --fixture <bridge-fixture-json> --output-dir generated [--json]
+```
+
 ## author
 
 Run a natural-language goal through a deterministic SubAgent JSONL adapter.
@@ -80,6 +105,10 @@ Run a natural-language goal through a deterministic SubAgent JSONL adapter.
 Responsibilities:
 
 - Observe current fixture state through the runner.
+- Accept either an existing locator catalog with `--locators` or generated
+  locator candidates with `--bootstrap-locators`.
+- When bootstrap mode is used, create `generated-locator-candidates.yaml` first
+  and use it for exploration.
 - Send only sanitized observations and trace summaries to `scenario-explorer`.
 - Validate every SubAgent JSON object with the contract layer.
 - Execute `act`, `observe`, and `export` command plans through runner/export gates.
@@ -98,7 +127,7 @@ Responsibilities:
 Command shape:
 
 ```text
-rvr-v3 author --automation-root <root> --goal "<natural language goal>" --locators <locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture-json> --output-dir <output-dir> --subagent-script <jsonl> [--max-iterations <n>] [--json]
+rvr-v3 author --automation-root <root> --goal "<natural language goal>" (--locators <locators-yaml> | --bootstrap-locators) --runtime-config <runtime-config-yaml> --fixture <bridge-fixture-json> --output-dir <output-dir> [--generated-output-dir <dir>] --subagent-script <jsonl> [--max-iterations <n>] [--json]
 ```
 
 `--subagent-script` is a deterministic JSONL adapter for tests and fixture CI.
@@ -106,6 +135,10 @@ It does not call a real LLM. For static fixture scripts, the safety reviewer
 entry may use `__RVR_V3_TRACE_HASH__`, `__RVR_V3_SCENARIO_HASH__`, and
 `__RVR_V3_LOCATOR_HASH__` placeholders; the adapter binds them from the current
 exported artifacts in the safety-reviewer request.
+
+Bootstrap-created locator candidates are generated draft material. Author still
+requires `safety-reviewer`, `prove-locators`, and `review` before any locator
+becomes reviewed.
 
 ## explore
 

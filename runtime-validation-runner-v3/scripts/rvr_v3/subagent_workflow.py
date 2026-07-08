@@ -12,6 +12,7 @@ from rvr_v3 import runner
 from rvr_v3.diagnostics import DiagnosisError, write_diagnosis
 from rvr_v3.evidence import EvidenceBundle
 from rvr_v3.export import export_drafts
+from rvr_v3.locator_bootstrap import bootstrap_locators
 from rvr_v3.loader import LoadError, load_locators, load_mapping_file, load_runtime_config
 from rvr_v3.release_gate import release_gate
 from rvr_v3.review import promote_review
@@ -66,7 +67,8 @@ def author(
     *,
     automation_root: str | Path,
     goal: str,
-    locators: str | Path,
+    locators: str | Path | None = None,
+    bootstrap_locators: bool = False,
     runtime_config: str | Path,
     fixture: str | Path,
     output_dir: str | Path,
@@ -77,9 +79,16 @@ def author(
     if max_iterations < 1:
         raise WorkflowError("max iterations must be at least 1", status=2)
 
-    _validate_runtime_inputs(automation_root, locators, runtime_config)
     output_root = runner._resolve_path_under_root(automation_root, output_dir, must_exist=False)
     generated_root = _resolve_generated_output_dir(output_root, generated_output_dir)
+    locators_for_author, bootstrap_result = _resolve_author_locators(
+        automation_root=automation_root,
+        locators=locators,
+        bootstrap=bootstrap_locators,
+        fixture=fixture,
+        generated_root=generated_root,
+    )
+    _validate_runtime_inputs(automation_root, locators_for_author, runtime_config)
     entries: list[dict[str, Any]] = []
     transcript: list[dict[str, object]] = []
     last_observation: dict[str, Any] | None = None
@@ -128,7 +137,7 @@ def author(
             try:
                 _execute_action(
                     automation_root=automation_root,
-                    locators=locators,
+                    locators=locators_for_author,
                     fixture=fixture,
                     output_root=output_root,
                     entries=entries,
@@ -157,6 +166,7 @@ def author(
                 last_observation=last_observation,
                 transcript=transcript,
                 subagent_io=subagent_io,
+                locator_candidate_path=Path(str(bootstrap_result["candidatePath"])) if bootstrap_result else None,
             )
         raise WorkflowError(f"Unsupported SubAgent command plan: {command}", status=2)
 
@@ -180,6 +190,35 @@ def _validate_runtime_inputs(
         raise WorkflowError("Runtime config evidence.mode must be redacted-summary", status=2)
     if not isinstance(locator_doc.raw.get("locators"), dict):
         raise WorkflowError("Expected locators mapping", status=2)
+
+
+def _resolve_author_locators(
+    *,
+    automation_root: str | Path,
+    locators: str | Path | None,
+    bootstrap: bool,
+    fixture: str | Path,
+    generated_root: Path,
+) -> tuple[str | Path, dict[str, object] | None]:
+    if bootstrap and locators is not None:
+        raise WorkflowError("author accepts either --locators or --bootstrap-locators, not both", status=2)
+    if not bootstrap and locators is None:
+        raise WorkflowError("author requires --locators or --bootstrap-locators", status=2)
+    if locators is not None:
+        return locators, None
+
+    root = Path(automation_root).resolve()
+    try:
+        bootstrap_result = bootstrap_locators(
+            automation_root=automation_root,
+            fixture=fixture,
+            output_dir=generated_root.relative_to(root),
+        )
+    except Exception as error:
+        if isinstance(error, WorkflowError):
+            raise
+        raise WorkflowError(f"Locator bootstrap failed: {error}", status=getattr(error, "status", 2)) from error
+    return Path(str(bootstrap_result["candidatePath"])).relative_to(root), bootstrap_result
 
 
 def _request_subagent(
@@ -290,6 +329,7 @@ def _complete_author_run(
     last_observation: dict[str, Any] | None,
     transcript: list[dict[str, object]],
     subagent_io: SubAgentIO,
+    locator_candidate_path: Path | None = None,
 ) -> dict[str, object]:
     bundle = EvidenceBundle.create(output_root, run_id=f"run-{uuid.uuid4().hex}")
     state = _mapping(last_observation.get("state")) if isinstance(last_observation, dict) else {}
@@ -479,7 +519,7 @@ def _complete_author_run(
             ],
             safe_to_rerun=False if getattr(error, "status", 1) == 2 else True,
         )
-    return {
+    result = {
         "status": "passed",
         "runId": bundle.run_id,
         "tracePath": str(bundle.trace_path),
@@ -494,6 +534,9 @@ def _complete_author_run(
         "releaseGateResultPath": str(release_dir / "release-gate-result.json"),
         "releaseGateStatus": release_result.get("executionStatus", ""),
     }
+    if locator_candidate_path is not None:
+        result["locatorCandidatePath"] = str(locator_candidate_path)
+    return result
 
 
 def _write_author_safety_review(
