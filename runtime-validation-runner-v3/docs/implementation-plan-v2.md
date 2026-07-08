@@ -969,7 +969,7 @@ verification passed with 7 tests in `tests/test_release_gate.py`.
 - Create: `bridge/TestBridge.h`
 - Create: `bridge/TestBridge.cpp`
 
-- [ ] **Step 1: Create bridge README**
+- [x] **Step 1: Create bridge README**
 
 Bridge README must state:
 
@@ -981,7 +981,7 @@ reject stale session and wrong window
 exclude bridge from release builds
 ```
 
-- [ ] **Step 2: Create C++ header skeleton**
+- [x] **Step 2: Create C++ header skeleton**
 
 Header must be wrapped in:
 
@@ -999,16 +999,28 @@ stop()
 isRunning()
 ```
 
-- [ ] **Step 3: Create C++ implementation skeleton**
+- [x] **Step 3: Create C++ implementation skeleton**
 
 Implementation must not ignore token. If networking is not implemented yet,
 `startLoopback` must return false when token is empty and must store the token
 only in memory.
 
-- [ ] **Step 4: Add release-boundary documentation check**
+- [x] **Step 4: Add release-boundary documentation check**
 
 Add a lightweight test or documented verification command that greps the bridge
 files for `ENABLE_RVR_V3_TEST_BRIDGE` and fails if the guard is missing.
+
+Task 12 implementation note: completed with subagent-driven implementation,
+spec-compliance review, and code-quality review. The bridge skeleton is guarded
+by `ENABLE_RVR_V3_TEST_BRIDGE`, documents loopback/token/session/window/release
+boundaries, exposes `startLoopback`, `stop`, and `isRunning`, and keeps
+networking intentionally unimplemented. The startup path rejects empty tokens,
+stores non-empty tokens only transiently, uses best-effort overwrite before
+clearing the token buffer, and leaves no running/configured state when returning
+`false`. Boundary tests now verify the guard by compiling a release harness that
+cannot reference `TestBridge`, compiling and running a test-build harness with
+the define enabled, and scanning build manifests for unguarded bridge wiring.
+Final verification passed with 7 Task 12 tests and 238 full v3 tests.
 
 ## Task 13: Final Verification And Documentation Sync
 
