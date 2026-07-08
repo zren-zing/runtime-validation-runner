@@ -4,19 +4,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from rvr_v3.cli import COMMANDS
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / "scripts" / "rvr_v3.py"
-COMMANDS = (
-    "validate",
-    "observe",
-    "act",
-    "explore",
-    "run",
-    "export",
-    "review",
-    "release-gate",
-)
 
 
 def run_cli(*args: str) -> subprocess.CompletedProcess[str]:

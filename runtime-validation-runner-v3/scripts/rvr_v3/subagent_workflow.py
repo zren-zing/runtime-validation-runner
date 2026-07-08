@@ -18,6 +18,7 @@ from rvr_v3.subagent_contracts import (
     validate_subagent_output,
 )
 from rvr_v3.trace import REDACTED_SECRET_MARKER, write_trace
+from rvr_v3.uniqueness import UniquenessProofError, prove_locators
 
 
 class WorkflowError(ValueError):
@@ -118,6 +119,7 @@ def author(
         if command == "export":
             return _complete_author_run(
                 automation_root=automation_root,
+                fixture=fixture,
                 output_root=output_root,
                 goal=goal,
                 entries=entries,
@@ -246,6 +248,7 @@ def _execute_action(
 def _complete_author_run(
     *,
     automation_root: str | Path,
+    fixture: str | Path,
     output_root: Path,
     goal: str,
     entries: list[dict[str, Any]],
@@ -283,13 +286,49 @@ def _complete_author_run(
         trace=bundle.trace_path.relative_to(Path(automation_root).resolve()),
         output_dir=export_dir.relative_to(Path(automation_root).resolve()),
     )
+    review_dir = output_root / "review"
+    try:
+        proof_result = prove_locators(
+            automation_root=automation_root,
+            scenario=Path(str(export_result["scenarioPath"])).relative_to(Path(automation_root).resolve()),
+            locators=Path(str(export_result["locatorPath"])).relative_to(Path(automation_root).resolve()),
+            fixture=fixture,
+            output_dir=review_dir.relative_to(Path(automation_root).resolve()),
+        )
+    except (LoadError, UniquenessProofError) as error:
+        failure_path = _write_uniqueness_failure(review_dir, error)
+        raise WorkflowError(
+            f"prove-locators failed: {error}; failure artifact: {failure_path}",
+            status=getattr(error, "status", 1),
+        ) from error
     return {
         "status": "passed",
         "runId": bundle.run_id,
         "tracePath": str(bundle.trace_path),
         "transcriptPath": str(transcript_path),
         **export_result,
+        **proof_result,
     }
+
+
+def _write_uniqueness_failure(output_dir: Path, error: Exception) -> Path:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stale_proof = output_dir / "uniqueness-proof.json"
+    if stale_proof.exists():
+        stale_proof.unlink()
+    path = output_dir / "uniqueness-failure.json"
+    payload = {
+        "apiVersion": "runtime-validation-runner-v3/v1",
+        "kind": "UniquenessFailure",
+        "status": "failed",
+        "failedCommand": "prove-locators",
+        "error": _sanitize(str(error)),
+        "safeToRerun": True,
+    }
+    temp = path.with_name(f".{path.name}.tmp")
+    temp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    temp.replace(path)
+    return path
 
 
 def _runner_observe(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -9,6 +10,7 @@ import pytest
 import yaml
 
 from rvr_v3.cli import COMMANDS, main
+from rvr_v3.review import _canonical_digest, _scenario_hash_payload
 from rvr_v3.subagent_workflow import InMemorySubAgentIO, WorkflowError, author
 
 
@@ -172,7 +174,7 @@ def latest_run(output_dir: Path) -> Path:
 
 def test_author_observes_before_requesting_subagent_action(tmp_path: Path) -> None:
     root, locators, runtime, fixture, output_dir = arrange_root(tmp_path)
-    subagent = InMemorySubAgentIO([complete_payload()])
+    subagent = InMemorySubAgentIO([next_focus_payload(), complete_payload()])
 
     author(
         automation_root=root,
@@ -286,6 +288,69 @@ def test_author_exports_when_subagent_reports_complete_with_trace(tmp_path: Path
         "scenario": "generated-scenario.yaml",
     }
     assert (export_dir / "generated-scenario.yaml").is_file()
+
+
+def test_author_generates_uniqueness_proof_after_export(tmp_path: Path) -> None:
+    root, locators, runtime, fixture, output_dir = arrange_root(tmp_path)
+
+    result = run_author(root, locators, runtime, fixture, output_dir, [next_focus_payload(), complete_payload()])
+
+    scenario = yaml.safe_load(Path(result["scenarioPath"]).read_text(encoding="utf-8"))
+    locator_doc = yaml.safe_load(Path(result["locatorPath"]).read_text(encoding="utf-8"))
+    proof_path = output_dir / "review" / "uniqueness-proof.json"
+    proof = read_json(proof_path)
+    assert result["proofPath"] == str(proof_path)
+    assert proof["kind"] == "UniquenessProof"
+    assert proof["status"] == "passed"
+    assert proof["proofMode"] == "fixture"
+    assert proof["scenarioHash"] == _canonical_digest(_scenario_hash_payload(scenario))
+    assert proof["locatorHash"] == _canonical_digest(locator_doc)
+    assert proof["fixtureHash"] == file_hash(fixture)
+    assert proof["targets"] == [{"candidateCount": 1, "target": "login.username"}]
+
+
+def test_author_writes_uniqueness_failure_artifact_when_proof_fails(tmp_path: Path) -> None:
+    root, locators, runtime, fixture, output_dir = arrange_root(tmp_path)
+    fixture_doc = fixture_payload()
+    duplicate = fixture_doc["tree"]["elements"][0].copy()
+    duplicate["role"] = "button"
+    fixture_doc["tree"]["elements"].append(duplicate)
+    write_json(fixture, fixture_doc)
+
+    with pytest.raises(WorkflowError, match="prove-locators failed"):
+        run_author(root, locators, runtime, fixture, output_dir, [next_focus_payload(), complete_payload()])
+
+    review_dir = output_dir / "review"
+    failure = read_json(review_dir / "uniqueness-failure.json")
+    assert failure["kind"] == "UniquenessFailure"
+    assert failure["status"] == "failed"
+    assert failure["failedCommand"] == "prove-locators"
+    assert failure["safeToRerun"] is True
+    assert "not unique" in failure["error"]
+    assert not (review_dir / "uniqueness-proof.json").exists()
+    scenario = yaml.safe_load((output_dir / "generated" / "generated-scenario.yaml").read_text(encoding="utf-8"))
+    locators_doc = yaml.safe_load((output_dir / "generated" / "generated-locators.yaml").read_text(encoding="utf-8"))
+    assert scenario["metadata"]["review"]["state"] == "generated"
+    assert locators_doc["locators"]["login.username"]["bridge"]["review"]["state"] == "generated"
+
+
+def test_author_removes_stale_uniqueness_proof_when_later_proof_fails(tmp_path: Path) -> None:
+    root, locators, runtime, fixture, output_dir = arrange_root(tmp_path)
+    first = run_author(root, locators, runtime, fixture, output_dir, [next_focus_payload(), complete_payload()])
+    proof_path = Path(first["proofPath"])
+    assert proof_path.is_file()
+
+    fixture_doc = fixture_payload()
+    duplicate = fixture_doc["tree"]["elements"][0].copy()
+    duplicate["role"] = "button"
+    fixture_doc["tree"]["elements"].append(duplicate)
+    write_json(fixture, fixture_doc)
+
+    with pytest.raises(WorkflowError, match="prove-locators failed"):
+        run_author(root, locators, runtime, fixture, output_dir, [next_focus_payload(), complete_payload()])
+
+    assert not proof_path.exists()
+    assert (output_dir / "review" / "uniqueness-failure.json").is_file()
 
 
 def test_author_ignores_subagent_complete_trace_and_exports_known_trace(tmp_path: Path) -> None:
@@ -552,3 +617,7 @@ def test_runner_cli_docs_describe_author_not_explore_as_subagent_workflow() -> N
     assert "primary natural-language SubAgent workflow" in explore_section
     assert "Ask the model or SubAgent" not in explore_section
     assert "legacy one-step planner" in explore_section
+
+
+def file_hash(path: Path) -> str:
+    return f"sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}"

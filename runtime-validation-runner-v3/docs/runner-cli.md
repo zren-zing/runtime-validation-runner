@@ -14,7 +14,7 @@ scenarios, and export reviewed artifacts.
 
 ## Command Set
 
-The first CLI has nine commands:
+The first CLI has ten commands:
 
 <!-- COMMANDS:START -->
 ```text
@@ -25,6 +25,7 @@ author
 explore
 run
 export
+prove-locators
 review
 release-gate
 ```
@@ -80,6 +81,11 @@ Responsibilities:
 - Send only sanitized observations and trace summaries to `scenario-explorer`.
 - Validate every SubAgent JSON object with the contract layer.
 - Execute `act`, `observe`, and `export` command plans through runner/export gates.
+- After export, run `prove-locators` against the generated scenario and locator
+  drafts with the same fixture.
+- Return `proofPath` for the generated fixture uniqueness proof.
+- If proof generation fails, stop and write a diagnosis-ready uniqueness
+  failure artifact instead of continuing toward review or run.
 - Stop without generated artifacts on blocked or malformed SubAgent output.
 - Write a sanitized workflow transcript and export-compatible `ActionTrace`.
 
@@ -134,6 +140,28 @@ Responsibilities:
 - Reference restricted evidence without copying raw content into committed
   files.
 
+## prove-locators
+
+Generate a fixture uniqueness proof for the targets a scenario actually uses.
+
+Responsibilities:
+
+- Load the current scenario, locators, and bridge fixture.
+- Resolve every scenario-referenced target through `locators[target].bridge`.
+- Count visible candidates in the fixture current-page scope.
+- Fail before writing proof artifacts when a required target is missing or
+  ambiguous.
+- Write `uniqueness-proof.json` with current scenario and locator hashes.
+
+Command shape:
+
+```text
+rvr-v3 prove-locators --automation-root <root> --scenario <scenario-yaml> --locators <locators-yaml> --fixture <bridge-fixture-json> --output-dir <output-dir> [--json]
+```
+
+Fixture proof is deterministic CI evidence. Live proof is reserved for the
+future live bridge backend.
+
 ## review
 
 Promote generated scenario and locator artifacts to reviewed state after both
@@ -143,6 +171,8 @@ Responsibilities:
 
 - Require a safety-reviewer report with no blocking findings.
 - Require a successful trace from `explore` or `run`.
+- Require a `prove-locators` uniqueness proof bound to the current scenario and
+  locator documents.
 - Require fixture or live bridge proof that every reviewed locator resolves
   uniquely in its declared page scope.
 - Validate schema and review metadata.

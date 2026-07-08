@@ -39,6 +39,7 @@ rvr-v3 validate --automation-root <root> --scenario <scenario-yaml> --locators <
 rvr-v3 observe --automation-root <root> --fixture <bridge-fixture.json> --output-dir <output-dir> --json
 rvr-v3 explore --automation-root <root> --goal "<goal>" --locators <locators-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir>
 rvr-v3 export --automation-root <root> --trace <trace-json> --output-dir <output-dir>
+rvr-v3 prove-locators --automation-root <root> --scenario <generated-scenario-yaml> --locators <generated-locators-yaml> --fixture <bridge-fixture.json> --output-dir <review-output-dir> --json
 rvr-v3 review --automation-root <root> --scenario <generated-scenario-yaml> --locators <generated-locators-yaml> --safety-report <safety-report-json> --trace <trace-json> --uniqueness-proof <uniqueness-proof-json>
 rvr-v3 run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir>
 rvr-v3 release-gate --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir>
@@ -47,9 +48,14 @@ rvr-v3 release-gate --automation-root <root> --scenario <reviewed-scenario-yaml>
 
 Use `validate` before `run`, `review`, or `release-gate`. Use `observe` and
 `act` for single-step diagnosis. Use `author` as the primary natural-language
-SubAgent workflow for generated drafts. Use `explore` only as deterministic
-fixture smoke for the legacy one-step planner; use `run` for reviewed
-regression scenarios.
+SubAgent workflow for generated drafts; in the fixture lane it exports drafts,
+generates `uniqueness-proof.json`, and returns `proofPath`. Use `explore` only
+as deterministic fixture smoke for the legacy one-step planner; use `run` for
+reviewed regression scenarios.
+
+Manual `prove-locators` is a reference/debug surface for producing a current
+proof before `review`. The review gate rejects stale scenario or locator hashes
+and does not require proof for unused locators.
 
 ## Skill Runtime Adapter
 

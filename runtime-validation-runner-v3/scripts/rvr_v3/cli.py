@@ -15,6 +15,7 @@ COMMANDS = (
     "explore",
     "run",
     "export",
+    "prove-locators",
     "review",
     "release-gate",
 )
@@ -55,6 +56,8 @@ def _help_for_command(command: str) -> str:
         return "Run a reviewed scenario against fixture proof."
     if command == "export":
         return "Export generated scenario and locator drafts from a trace."
+    if command == "prove-locators":
+        return "Generate fixture locator uniqueness proof for scenario targets."
     if command == "review":
         return "Promote generated scenario and locator artifacts after structured review gates."
     if command == "release-gate":
@@ -77,6 +80,8 @@ def _handler_for_command(command: str):
         return handle_run
     if command == "export":
         return handle_export
+    if command == "prove-locators":
+        return handle_prove_locators
     if command == "review":
         return handle_review
     if command == "release-gate":
@@ -99,6 +104,8 @@ def add_options_for_command(parser: argparse.ArgumentParser, command: str) -> No
         add_run_options(parser)
     elif command == "export":
         add_export_options(parser)
+    elif command == "prove-locators":
+        add_prove_locators_options(parser)
     elif command == "review":
         add_review_options(parser)
     elif command == "release-gate":
@@ -172,6 +179,15 @@ def add_run_options(parser: argparse.ArgumentParser) -> None:
 def add_export_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--automation-root")
     parser.add_argument("--trace")
+    parser.add_argument("--output-dir")
+    add_json_option(parser)
+
+
+def add_prove_locators_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--automation-root")
+    parser.add_argument("--scenario")
+    parser.add_argument("--locators")
+    parser.add_argument("--fixture")
     parser.add_argument("--output-dir")
     add_json_option(parser)
 
@@ -469,6 +485,40 @@ def handle_export(args: argparse.Namespace) -> int:
         return print_runner_error(error, as_json=args.as_json, command="export")
 
     return _print_command_success(args, "export", result)
+
+
+def handle_prove_locators(args: argparse.Namespace) -> int:
+    from rvr_v3.loader import LoadError
+    from rvr_v3.uniqueness import UniquenessProofError, prove_locators
+
+    missing = [
+        name
+        for name in ("automation_root", "scenario", "locators", "fixture", "output_dir")
+        if not getattr(args, name)
+    ]
+    if missing:
+        return _print_command_error(
+            args,
+            f"Missing required option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}",
+            status=2,
+        )
+
+    try:
+        result = prove_locators(
+            automation_root=args.automation_root,
+            scenario=args.scenario,
+            locators=args.locators,
+            fixture=args.fixture,
+            output_dir=args.output_dir,
+        )
+    except UniquenessProofError as error:
+        return _print_command_error(args, str(error), status=error.status)
+    except LoadError as error:
+        return _print_command_error(args, str(error), status=1)
+    except Exception as error:
+        return _print_command_error(args, str(error), status=1)
+
+    return _print_command_success(args, "prove-locators", result)
 
 
 def handle_review(args: argparse.Namespace) -> int:

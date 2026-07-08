@@ -263,6 +263,7 @@ def uniqueness_proof_payload(
         "proofMode": proof_mode,
         "scenarioHash": scenario_hash,
         "locatorHash": locator_hash,
+        "fixtureHash": "sha256:" + ("0" * 64),
         "targets": [{"target": "login.username", "candidateCount": candidate_count}],
     }
 
@@ -361,6 +362,15 @@ def test_review_rejects_mismatched_uniqueness_proof_hash(tmp_path: Path) -> None
     root, scenario, locators, safety, trace, proof = arrange_review_root(tmp_path)
     proof_doc = read_json(proof)
     proof_doc["locatorHash"] = "sha256:not-the-current-locators"
+    write_json(proof, proof_doc)
+
+    assert run_review(root, scenario, locators, safety, trace, proof) == 2
+
+
+def test_review_rejects_uniqueness_proof_with_invalid_fixture_hash(tmp_path: Path) -> None:
+    root, scenario, locators, safety, trace, proof = arrange_review_root(tmp_path)
+    proof_doc = read_json(proof)
+    proof_doc["fixtureHash"] = "not-a-sha256-digest"
     write_json(proof, proof_doc)
 
     assert run_review(root, scenario, locators, safety, trace, proof) == 2
@@ -501,6 +511,73 @@ def test_review_uniqueness_proof_must_cover_scenario_targets_not_unused_locators
     )
 
     assert run_review(root, scenario, locators, safety, trace, proof) == 0
+
+
+def test_review_accepts_generated_uniqueness_proof(tmp_path: Path) -> None:
+    from rvr_v3.uniqueness import prove_locators
+
+    root, scenario, locators, safety, trace, proof = arrange_review_root(tmp_path)
+    fixture = root / "fixtures" / "bridge-tree-login.json"
+    write_json(
+        fixture,
+        {
+            "page": "page.login",
+            "state": {"currentPage": "page.login"},
+            "targets": [
+                {
+                    "testId": "login.username",
+                    "role": "textbox",
+                    "page": "page.login",
+                    "visible": True,
+                    "enabled": True,
+                }
+            ],
+        },
+    )
+    prove_locators(
+        automation_root=root,
+        scenario=scenario,
+        locators=locators,
+        fixture=fixture,
+        output_dir=proof.parent,
+    )
+
+    assert run_review(root, scenario, locators, safety, trace, proof) == 0
+
+
+def test_review_rejects_uniqueness_proof_for_stale_locators(tmp_path: Path) -> None:
+    from rvr_v3.uniqueness import prove_locators
+
+    root, scenario, locators, safety, trace, proof = arrange_review_root(tmp_path)
+    fixture = root / "fixtures" / "bridge-tree-login.json"
+    write_json(
+        fixture,
+        {
+            "page": "page.login",
+            "state": {"currentPage": "page.login"},
+            "targets": [
+                {
+                    "testId": "login.username",
+                    "role": "textbox",
+                    "page": "page.login",
+                    "visible": True,
+                    "enabled": True,
+                }
+            ],
+        },
+    )
+    prove_locators(
+        automation_root=root,
+        scenario=scenario,
+        locators=locators,
+        fixture=fixture,
+        output_dir=proof.parent,
+    )
+    locator_doc = read_yaml(locators)
+    locator_doc["locators"]["login.username"]["bridge"]["role"] = "input"
+    write_yaml(locators, locator_doc)
+
+    assert run_review(root, scenario, locators, safety, trace, proof) == 2
 
 
 def test_review_with_fixture_proof_sets_release_ready_false(tmp_path: Path) -> None:

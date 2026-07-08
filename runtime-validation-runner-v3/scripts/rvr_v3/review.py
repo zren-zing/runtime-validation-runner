@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
@@ -142,6 +143,9 @@ def _validate_uniqueness_proof(
         raise ReviewError(f"Uniqueness proof proofMode must be fixture or live: {proof_mode}", status=2)
     _require_hash(proof, "scenarioHash", scenario_hash, "Uniqueness proof scenarioHash")
     _require_hash(proof, "locatorHash", locator_hash, "Uniqueness proof locatorHash")
+    fixture_hash = proof.get("fixtureHash")
+    if not isinstance(fixture_hash, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", fixture_hash):
+        raise ReviewError("Uniqueness proof fixtureHash must be a sha256 digest", status=2)
     targets = proof.get("targets")
     if not isinstance(targets, list) or not targets:
         raise ReviewError("Uniqueness proof targets must be a non-empty list", status=2)
