@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import asyncio
 import json
 import sys
 import uuid
@@ -8,12 +9,13 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from rvr_v3.bridge_client import BridgeClient
 from rvr_v3.evidence import EvidenceBundle
 from rvr_v3.fixture_bridge import SAFE_PROPERTIES, SENSITIVE_ROLES, FixtureBridge
 from rvr_v3.jsonrpc import ERROR_INVALID_REQUEST, ERROR_TARGET_NOT_FOUND, JsonRpcError
 from rvr_v3.loader import LoadError, load_locators, load_runtime_config, load_scenario
 from rvr_v3.trace import REDACTED_SECRET_MARKER, write_trace
-from rvr_v3.validation import ValidationError, validate_documents
+from rvr_v3.validation import ValidationError, _canonical_digest, _scenario_hash_payload, validate_documents
 
 
 VALUE_ACTIONS = {"select", "type"}
@@ -55,6 +57,44 @@ _DETERMINISTIC_FIXTURE_PLANS: dict[str, dict[str, Any]] = {
 }
 
 
+class BridgeBackend:
+    def __init__(self, client: BridgeClient) -> None:
+        self._client = client
+        self.actions: list[dict[str, Any]] = []
+
+    def state(self) -> dict[str, Any]:
+        return _run_async(self._client.state())
+
+    def find(self, locator: dict[str, Any]) -> dict[str, Any]:
+        return _run_async(self._client.find(locator))
+
+    def property(self, locator: dict[str, Any], name: str) -> Any:
+        return _run_async(self._client.property(locator, name))
+
+    def click(self, locator: dict[str, Any]) -> dict[str, Any]:
+        result = _run_async(self._client.click(locator))
+        self._record({"action": "click", "target": _target_name(locator)})
+        return result
+
+    def focus(self, locator: dict[str, Any]) -> dict[str, Any]:
+        result = _run_async(self._client.focus(locator))
+        self._record({"action": "focus", "target": _target_name(locator)})
+        return result
+
+    def toggle(self, locator: dict[str, Any]) -> dict[str, Any]:
+        result = _run_async(self._client.toggle(locator))
+        self._record({"action": "toggle", "target": _target_name(locator)})
+        return result
+
+    def wait(self, condition: dict[str, Any]) -> dict[str, Any]:
+        result = _run_async(self._client.wait(condition))
+        self._record({"action": "wait", "condition": deepcopy(condition)})
+        return result
+
+    def _record(self, action: dict[str, Any]) -> None:
+        self.actions = [*self.actions, action]
+
+
 class RunnerError(ValueError):
     def __init__(self, message: str, *, status: int = 1):
         super().__init__(message)
@@ -64,18 +104,30 @@ class RunnerError(ValueError):
 def observe(
     *,
     automation_root: str | Path,
-    fixture: str | Path,
+    fixture: str | Path | None = None,
+    bridge_url: str | None = None,
+    token_env: str | None = None,
+    bridge_session_id: str | None = None,
+    window_binding: str | None = None,
     output_dir: str | Path,
 ) -> dict[str, Any]:
-    backend = _load_fixture_backend(automation_root, fixture)
+    backend, proof_mode = _create_backend(
+        automation_root=automation_root,
+        fixture=fixture,
+        bridge_url=bridge_url,
+        token_env=token_env,
+        bridge_session_id=bridge_session_id,
+        window_binding=window_binding,
+    )
+    state = backend.state()
     bundle = _create_bundle(automation_root, output_dir)
-    state_path = bundle.write_sanitized_artifact("state.json", _sanitize(backend.state()))
+    state_path = bundle.write_sanitized_artifact("state.json", _sanitize(state))
     digest = _sha256_file(state_path)
 
     bundle.write_summary(
         scenario_id="observe",
         status="passed",
-        proof_mode="fixture",
+        proof_mode=proof_mode,
         sanitized_artifacts=[state_path],
         restricted_artifacts=[],
         artifact_hashes={state_path: digest},
@@ -89,7 +141,11 @@ def act(
     locators: str | Path,
     target: str,
     action: str,
-    fixture: str | Path,
+    fixture: str | Path | None = None,
+    bridge_url: str | None = None,
+    token_env: str | None = None,
+    bridge_session_id: str | None = None,
+    window_binding: str | None = None,
     output_dir: str | Path,
     postcondition: str | Path | None = None,
 ) -> dict[str, Any]:
@@ -107,12 +163,22 @@ def act(
     locator_set = load_locators(automation_root, locators)
     locator = _locator_for_target(locator_set.raw, target)
     condition = _load_postcondition(automation_root, locator_set.raw, postcondition)
-    backend = _load_fixture_backend(automation_root, fixture)
+    backend, proof_mode = _create_backend(
+        automation_root=automation_root,
+        fixture=fixture,
+        bridge_url=bridge_url,
+        token_env=token_env,
+        bridge_session_id=bridge_session_id,
+        window_binding=window_binding,
+    )
 
     backend.find(locator)
     _dispatch(backend, action, locator)
     if condition is not None:
-        backend.wait(condition)
+        if isinstance(backend, BridgeBackend):
+            _verify_postcondition(backend, {}, condition, backend.actions)
+        else:
+            backend.wait(condition)
 
     bundle = _create_bundle(automation_root, output_dir)
     state_path = bundle.write_sanitized_artifact("state.json", _sanitize(backend.state()))
@@ -122,7 +188,7 @@ def act(
         run_id=bundle.run_id,
         scenario_id="act",
         status="passed",
-        proof_mode="fixture",
+        proof_mode=proof_mode,
         entries=backend.actions,
         artifact_hashes={state_path: digest},
         evidence_root=bundle.root,
@@ -130,7 +196,7 @@ def act(
     bundle.write_summary(
         scenario_id="act",
         status="passed",
-        proof_mode="fixture",
+        proof_mode=proof_mode,
         sanitized_artifacts=[state_path],
         restricted_artifacts=[],
         artifact_hashes={state_path: digest},
@@ -205,12 +271,16 @@ def run(
     scenario: str | Path,
     locators: str | Path,
     runtime_config: str | Path,
-    fixture: str | Path,
+    fixture: str | Path | None = None,
+    bridge_url: str | None = None,
+    token_env: str | None = None,
+    bridge_session_id: str | None = None,
+    window_binding: str | None = None,
     output_dir: str | Path,
     proof_mode: str = "fixture",
 ) -> dict[str, Any]:
-    if proof_mode != "fixture":
-        raise RunnerError("Task 7 run supports only fixture proof mode", status=2)
+    if proof_mode not in {"fixture", "live"}:
+        raise RunnerError(f"Unsupported proof mode: {proof_mode}", status=2)
 
     scenario_doc = load_scenario(automation_root, scenario)
     locator_set = load_locators(automation_root, locators)
@@ -218,11 +288,20 @@ def run(
     validate_documents(scenario_doc, locator_set, runtime_doc)
     if _review_state(scenario_doc.metadata) != "reviewed":
         raise RunnerError("Regression run requires reviewed scenario", status=2)
+    if proof_mode == "live":
+        _reject_live_cleanup_without_bridge_action(scenario_doc.raw)
 
-    fixture_doc = _load_fixture_document(automation_root, fixture)
-    normalized_fixture = _normalize_fixture(fixture_doc)
-    backend = FixtureBridge(normalized_fixture)
-    observed = _observed_fixture(normalized_fixture)
+    backend, backend_proof_mode = _create_backend(
+        automation_root=automation_root,
+        fixture=fixture,
+        bridge_url=bridge_url,
+        token_env=token_env,
+        bridge_session_id=bridge_session_id,
+        window_binding=window_binding,
+    )
+    if backend_proof_mode != proof_mode:
+        raise RunnerError(f"--proof-mode {proof_mode} does not match selected {backend_proof_mode} backend", status=2)
+    observed = _load_observed_fixture(automation_root, fixture) if backend_proof_mode == "fixture" else {}
     entries: list[dict[str, Any]] = []
     for step in _sequence(scenario_doc.raw.get("steps")):
         if not isinstance(step, dict):
@@ -259,8 +338,11 @@ def run(
                 "runId": bundle.run_id,
                 "scenarioId": scenario_id,
                 "status": status,
+                "executionStatus": status,
                 "proofMode": proof_mode,
                 "releaseReady": release_ready,
+                "scenarioHash": _canonical_digest(_scenario_hash_payload(scenario_doc.raw)),
+                "locatorHash": _canonical_digest(locator_set.raw),
             },
             indent=2,
             sort_keys=True,
@@ -309,7 +391,7 @@ def print_runner_error(error: Exception, *, as_json: bool, command: str) -> int:
     return status
 
 
-def _dispatch(backend: FixtureBridge, action: str, locator: dict[str, Any]) -> None:
+def _dispatch(backend: Any, action: str, locator: dict[str, Any]) -> None:
     if action == "click":
         backend.click(locator)
     elif action == "focus":
@@ -348,7 +430,7 @@ def _validate_executable_step(step: dict[str, Any]) -> None:
 
 
 def _execute_scenario_step(
-    backend: FixtureBridge,
+    backend: Any,
     observed: dict[str, Any],
     locators: dict[str, Any],
     step: dict[str, Any],
@@ -367,7 +449,7 @@ def _execute_scenario_step(
 
 
 def _execute_cleanup_step(
-    backend: FixtureBridge,
+    backend: Any,
     observed: dict[str, Any],
     locators: dict[str, Any],
     step: dict[str, Any],
@@ -438,7 +520,7 @@ def _postcondition_from_step(
 
 
 def _verify_postcondition(
-    backend: FixtureBridge,
+    backend: Any,
     observed: dict[str, Any],
     condition: dict[str, Any],
     entries: list[dict[str, Any]],
@@ -451,10 +533,18 @@ def _verify_postcondition(
         "property": property_name,
         "equals": condition.get("equals"),
     }
+    bridge_wait_condition = {
+        "target": target,
+        "property": property_name,
+        "equals": condition.get("equals"),
+    }
     actual = _observed_property(backend, observed, target, property_name)
     if actual != condition.get("equals"):
         raise RunnerError("Postcondition not satisfied", status=1)
-    entries.append({"action": "wait", "condition": wait_condition})
+    if isinstance(backend, BridgeBackend):
+        backend.wait(bridge_wait_condition)
+    else:
+        entries.append({"action": "wait", "condition": wait_condition})
 
 
 def _append_action_entries(
@@ -535,6 +625,51 @@ def _load_postcondition(
 
 def _load_fixture_backend(automation_root: str | Path, fixture: str | Path) -> FixtureBridge:
     return FixtureBridge(_normalize_fixture(_load_fixture_document(automation_root, fixture)))
+
+
+def _reject_live_cleanup_without_bridge_action(scenario: dict[str, Any]) -> None:
+    for step in _sequence(scenario.get("cleanup")):
+        if isinstance(step, dict) and step.get("action") == "delete_if_exists":
+            raise RunnerError(
+                "Live run does not support cleanup delete_if_exists until the bridge exposes a real cleanup action",
+                status=2,
+            )
+
+
+def _load_observed_fixture(automation_root: str | Path, fixture: str | Path | None) -> dict[str, Any]:
+    if fixture is None:
+        return {}
+    return _observed_fixture(_normalize_fixture(_load_fixture_document(automation_root, fixture)))
+
+
+def _create_backend(
+    *,
+    automation_root: str | Path,
+    fixture: str | Path | None,
+    bridge_url: str | None,
+    token_env: str | None,
+    bridge_session_id: str | None,
+    window_binding: str | None,
+) -> tuple[Any, str]:
+    has_fixture = fixture is not None
+    has_bridge = bridge_url is not None
+    if has_fixture and has_bridge:
+        raise RunnerError("--fixture and --bridge-url are mutually exclusive", status=2)
+    if not has_fixture and not has_bridge:
+        raise RunnerError("Specify exactly one of --fixture or --bridge-url", status=2)
+    if has_fixture:
+        return _load_fixture_backend(automation_root, fixture), "fixture"
+
+    import rvr_v3.bridge_client as bridge_client
+
+    client = BridgeClient(
+        str(bridge_url),
+        token_env=str(token_env or ""),
+        bridge_session_id=str(bridge_session_id or ""),
+        window_binding=str(window_binding or ""),
+        transport_factory=bridge_client._TEST_TRANSPORT_FACTORY,
+    )
+    return BridgeBackend(client), "live"
 
 
 def _load_fixture_document(automation_root: str | Path, fixture: str | Path) -> dict[str, Any]:
@@ -715,6 +850,22 @@ def _is_sensitive_target_context_value(value: Any) -> bool:
 
 def _proof_state(backend: FixtureBridge, observed: dict[str, Any]) -> dict[str, Any]:
     return {**backend.state(), **_observed_state(observed)}
+
+
+def _target_name(locator: dict[str, Any]) -> str:
+    for key in ("testId", "name", "role"):
+        value = locator.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return json.dumps(locator, sort_keys=True, separators=(",", ":"))
+
+
+def _run_async(awaitable: Any) -> Any:
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(awaitable)
+    raise RunnerError("Live bridge runner cannot be called from an active event loop", status=2)
 
 
 def _validate_supported_property(property_name: str) -> None:

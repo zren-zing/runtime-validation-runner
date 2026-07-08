@@ -151,6 +151,7 @@ def add_observe_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--automation-root")
     parser.add_argument("--output-dir")
     parser.add_argument("--fixture")
+    add_live_bridge_options(parser)
     add_json_option(parser)
 
 
@@ -162,6 +163,7 @@ def add_act_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--postcondition")
     parser.add_argument("--output-dir")
     parser.add_argument("--fixture")
+    add_live_bridge_options(parser)
     add_json_option(parser)
 
 
@@ -202,7 +204,8 @@ def add_run_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--runtime-config")
     parser.add_argument("--output-dir")
     parser.add_argument("--fixture")
-    parser.add_argument("--proof-mode", choices=("fixture",), default="fixture")
+    add_live_bridge_options(parser)
+    parser.add_argument("--proof-mode", choices=("fixture", "live"), default="fixture")
     add_json_option(parser)
 
 
@@ -273,7 +276,16 @@ def add_unimplemented_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--fixture")
     parser.add_argument("--bridge-url")
     parser.add_argument("--token-env")
+    parser.add_argument("--bridge-session-id")
+    parser.add_argument("--window-binding")
     add_json_option(parser)
+
+
+def add_live_bridge_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--bridge-url")
+    parser.add_argument("--token-env")
+    parser.add_argument("--bridge-session-id")
+    parser.add_argument("--window-binding")
 
 
 def handle_not_implemented(args: argparse.Namespace) -> int:
@@ -340,7 +352,7 @@ def handle_observe(args: argparse.Namespace) -> int:
 
     missing = [
         name
-        for name in ("automation_root", "fixture", "output_dir")
+        for name in ("automation_root", "output_dir")
         if not getattr(args, name)
     ]
     if missing:
@@ -349,11 +361,18 @@ def handle_observe(args: argparse.Namespace) -> int:
             f"Missing required option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}",
             status=2,
         )
+    backend_error = _backend_option_error(args)
+    if backend_error is not None:
+        return _print_command_error(args, backend_error, status=2)
 
     try:
         result = observe(
             automation_root=args.automation_root,
             fixture=args.fixture,
+            bridge_url=args.bridge_url,
+            token_env=args.token_env,
+            bridge_session_id=args.bridge_session_id,
+            window_binding=args.window_binding,
             output_dir=args.output_dir,
         )
     except Exception as error:
@@ -367,7 +386,7 @@ def handle_act(args: argparse.Namespace) -> int:
 
     missing = [
         name
-        for name in ("automation_root", "locators", "target", "action", "fixture", "output_dir")
+        for name in ("automation_root", "locators", "target", "action", "output_dir")
         if not getattr(args, name)
     ]
     if missing:
@@ -376,6 +395,9 @@ def handle_act(args: argparse.Namespace) -> int:
             f"Missing required option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}",
             status=2,
         )
+    backend_error = _backend_option_error(args)
+    if backend_error is not None:
+        return _print_command_error(args, backend_error, status=2)
 
     try:
         result = act(
@@ -384,6 +406,10 @@ def handle_act(args: argparse.Namespace) -> int:
             target=args.target,
             action=args.action,
             fixture=args.fixture,
+            bridge_url=args.bridge_url,
+            token_env=args.token_env,
+            bridge_session_id=args.bridge_session_id,
+            window_binding=args.window_binding,
             output_dir=args.output_dir,
             postcondition=args.postcondition,
         )
@@ -512,7 +538,7 @@ def handle_run(args: argparse.Namespace) -> int:
 
     missing = [
         name
-        for name in ("automation_root", "scenario", "locators", "runtime_config", "fixture", "output_dir")
+        for name in ("automation_root", "scenario", "locators", "runtime_config", "output_dir")
         if not getattr(args, name)
     ]
     if missing:
@@ -521,10 +547,14 @@ def handle_run(args: argparse.Namespace) -> int:
             f"Missing required option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}",
             status=2,
         )
-    if args.proof_mode != "fixture":
+    backend_error = _backend_option_error(args)
+    if backend_error is not None:
+        return _print_command_error(args, backend_error, status=2)
+    expected_proof_mode = "live" if args.bridge_url else "fixture"
+    if args.proof_mode != expected_proof_mode:
         return _print_command_error(
             args,
-            "Task 7 run supports only fixture proof mode",
+            f"--proof-mode {args.proof_mode} does not match selected {expected_proof_mode} backend",
             status=2,
         )
 
@@ -535,6 +565,10 @@ def handle_run(args: argparse.Namespace) -> int:
             locators=args.locators,
             runtime_config=args.runtime_config,
             fixture=args.fixture,
+            bridge_url=args.bridge_url,
+            token_env=args.token_env,
+            bridge_session_id=args.bridge_session_id,
+            window_binding=args.window_binding,
             output_dir=args.output_dir,
             proof_mode=args.proof_mode,
         )
@@ -786,6 +820,22 @@ def _print_command_error(args: argparse.Namespace, message: str, *, status: int)
     else:
         print(f"{args.command} failed: {message}", file=sys.stderr)
     return status
+
+
+def _backend_option_error(args: argparse.Namespace) -> str | None:
+    if getattr(args, "fixture", None) and getattr(args, "bridge_url", None):
+        return "--fixture and --bridge-url are mutually exclusive"
+    if not getattr(args, "fixture", None) and not getattr(args, "bridge_url", None):
+        return "Specify exactly one of --fixture or --bridge-url"
+    if getattr(args, "bridge_url", None):
+        missing = [
+            name
+            for name in ("token_env", "bridge_session_id", "window_binding")
+            if getattr(args, name, None) is None
+        ]
+        if missing:
+            return f"Missing required live option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}"
+    return None
 
 
 def _resolve_cli_path(automation_root: str | Path, path: str | Path) -> Path:

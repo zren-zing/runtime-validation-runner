@@ -60,6 +60,7 @@ rvr-v3 diagnose --automation-root <root> --failure-context <failure-context-json
 rvr-v3 prove-locators --automation-root <root> --scenario <generated-scenario-yaml> --locators <generated-locators-yaml> --fixture <bridge-fixture.json> --output-dir <review-output-dir> --json
 rvr-v3 review --automation-root <root> --scenario <generated-scenario-yaml> --locators <generated-locators-yaml> --safety-report <safety-report-json> --trace <trace-json> --uniqueness-proof <uniqueness-proof-json>
 rvr-v3 run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir>
+rvr-v3 run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --bridge-url ws://127.0.0.1:<port> --token-env <ENV_NAME> --bridge-session-id <id> --window-binding <binding> --proof-mode live --output-dir <output-dir>
 rvr-v3 release-gate --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir>
 rvr-v3 release-gate --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir> --live-success-record <live-success-record-json> --require-live
 ```
@@ -75,7 +76,10 @@ safety review, uniqueness proof, review, run, or release gate, dispatch
 `failure-diagnoser`, write `diagnostics/failure-diagnosis.json`, and stop; do
 not auto-run a diagnosis `recommendedCommand`. Use `explore` only as deterministic
 fixture smoke for the legacy one-step planner; use `run` for reviewed
-regression scenarios.
+regression scenarios. Fixture `run` is the authoring and CI proof lane and
+writes `releaseReady: false`; live bridge `run` is the release-readiness lane
+and writes `releaseReady: true` only after passed execution against the current
+scenario and locator hashes.
 
 Manual `safety-review` and `prove-locators` are reference/debug surfaces for
 producing current artifacts before `review`. The safety report is hash-bound to

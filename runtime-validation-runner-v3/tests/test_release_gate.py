@@ -441,6 +441,34 @@ def test_live_success_record_passes_require_live(tmp_path: Path) -> None:
     assert result["releaseReady"] is True
 
 
+def test_release_gate_requires_live_record_for_release_ready(tmp_path: Path) -> None:
+    root, scenario, locators, runtime, fixture, output_dir = arrange_root(tmp_path)
+
+    assert run_release_gate(root, scenario, locators, runtime, fixture, output_dir) == 0
+
+    fixture_result = read_json(output_dir / "release-gate-result.json")
+    assert fixture_result["proofMode"] == "fixture"
+    assert fixture_result["releaseReady"] is False
+
+    live_record = live_success_record(root, scenario, locators)
+    assert run_release_gate(
+        root,
+        scenario,
+        locators,
+        runtime,
+        fixture,
+        output_dir,
+        "--require-live",
+        "--live-success-record",
+        str(live_record.relative_to(root)),
+    ) == 0
+
+    live_result = read_json(output_dir / "release-gate-result.json")
+    assert live_result["proofMode"] == "live"
+    assert live_result["executionStatus"] == "passed"
+    assert live_result["releaseReady"] is True
+
+
 def test_live_success_record_must_have_passed_execution_status(tmp_path: Path) -> None:
     root, scenario, locators, runtime, fixture, output_dir = arrange_root(tmp_path)
     live_record = live_success_record(root, scenario, locators)

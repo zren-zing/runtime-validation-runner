@@ -1956,7 +1956,7 @@ Implementation note:
 - Modify: `docs/runner-cli.md`
 - Modify: `SKILL.md`
 
-- [ ] **Step 1: Add failing live backend tests**
+- [x] **Step 1: Add failing live backend tests**
 
 Required tests:
 
@@ -1973,7 +1973,7 @@ test_live_backend_rejects_stale_session_response
 test_live_backend_rejects_wrong_window_response
 ```
 
-- [ ] **Step 2: Add backend selection**
+- [x] **Step 2: Add backend selection**
 
 Runner commands must choose backend by options:
 
@@ -1995,7 +1995,7 @@ Do not weaken `BridgeClient` security checks to make live mode easier. The
 runner must pass the existing required session and window binding values into
 `BridgeClient`.
 
-- [ ] **Step 3: Enable live run proof**
+- [x] **Step 3: Enable live run proof**
 
 `run` with live backend must write:
 
@@ -2013,7 +2013,7 @@ runner must pass the existing required session and window binding values into
 
 Only live proof may set `releaseReady: true`.
 
-- [ ] **Step 4: Update docs and skill guidance**
+- [x] **Step 4: Update docs and skill guidance**
 
 Docs must distinguish:
 
@@ -2022,7 +2022,7 @@ fixture authoring and CI: fast deterministic proof, releaseReady false
 live validation: required for releaseReady true
 ```
 
-- [ ] **Step 5: Verify**
+- [x] **Step 5: Verify**
 
 Run:
 
@@ -2035,6 +2035,18 @@ python -m pytest tests -q
 
 Expected: fixture and live backend paths are both available and release gating
 requires live proof for release readiness.
+
+Implementation note:
+- Added fixture/live backend selection for `observe`, `act`, and `run`; live
+  mode requires loopback `--bridge-url`, `--token-env`, `--bridge-session-id`,
+  and `--window-binding` and delegates security validation to `BridgeClient`.
+- Live `run` writes a hash-bound `RunResult` with `executionStatus: passed`,
+  `proofMode: live`, and `releaseReady: true`; fixture proof remains
+  `releaseReady: false`.
+- Updated runner CLI and skill docs to distinguish fixture authoring/CI from
+  live release validation.
+- Verified with focused live runner tests, release-gate tests, full test suite,
+  skill quick validation, and `git diff --check`.
 
 ## Task 22: Final Architecture Verification And Consumer Smoke
 

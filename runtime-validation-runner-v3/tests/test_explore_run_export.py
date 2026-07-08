@@ -923,14 +923,15 @@ def test_run_rejects_live_proof_mode_before_creating_output(tmp_path: Path) -> N
     assert not output_dir.exists()
 
 
-def test_run_help_only_advertises_fixture_proof_mode(capsys) -> None:  # type: ignore[no-untyped-def]
+def test_run_help_advertises_fixture_and_live_proof_modes(capsys) -> None:  # type: ignore[no-untyped-def]
     with pytest.raises(SystemExit) as exc_info:
         main(["run", "--help"])
 
     assert exc_info.value.code == 0
     output = capsys.readouterr().out
-    assert "--proof-mode {fixture}" in output
-    assert "live" not in output
+    assert "--proof-mode {fixture,live}" in output
+    assert "--bridge-session-id" in output
+    assert "--window-binding" in output
 
 
 def trace_hash(path: Path) -> str:

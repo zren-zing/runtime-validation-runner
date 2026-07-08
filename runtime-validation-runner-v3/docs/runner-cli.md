@@ -48,9 +48,23 @@ Responsibilities:
 - Require cleanup or final-state assertions for write scenarios.
 - Validate bridge locator page scope.
 
+## Backend Selection
+
+`observe`, `act`, and `run` select exactly one backend per invocation:
+
+```text
+--fixture <bridge-fixture-json>
+--bridge-url ws://127.0.0.1:<port> --token-env <ENV_NAME> --bridge-session-id <id> --window-binding <binding>
+```
+
+`--fixture` and `--bridge-url` are mutually exclusive. Fixture mode is the fast
+deterministic authoring and CI lane and always writes `releaseReady: false`.
+Live bridge mode connects through the token-protected loopback bridge and is
+the only runner proof mode that may write `releaseReady: true`.
+
 ## observe
 
-Connect to the local bridge and print the current reduced state.
+Connect to the selected backend and print the current reduced state.
 
 Responsibilities:
 
@@ -159,7 +173,7 @@ Exploration output is generated draft material, not reviewed CI truth.
 
 ## run
 
-Run a deterministic reviewed scenario.
+Run a reviewed scenario against fixture or live proof.
 
 Responsibilities:
 
@@ -168,6 +182,16 @@ Responsibilities:
 - Execute step-by-step through the bridge.
 - Record result JSON, action trace, and evidence.
 - Run cleanup or final-state assertions for write scenarios.
+- Write `releaseReady: false` for fixture proof.
+- Write `releaseReady: true` only for passed live proof bound to the current
+  scenario and locator hashes.
+
+Command shapes:
+
+```text
+rvr-v3 run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture-json> --output-dir <output-dir>
+rvr-v3 run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --bridge-url ws://127.0.0.1:<port> --token-env <ENV_NAME> --bridge-session-id <id> --window-binding <binding> --proof-mode live --output-dir <output-dir>
+```
 
 ## export
 
@@ -280,6 +304,8 @@ Expected common options:
 --automation-root <path>
 --bridge-url ws://127.0.0.1:<port>
 --token-env <ENV_NAME>
+--bridge-session-id <id>
+--window-binding <binding>
 --scenario <path>
 --locators <path>
 --runtime-config <path>
@@ -288,10 +314,11 @@ Expected common options:
 --json
 ```
 
-Fixture mode is required for CI before live Qt validation is added.
+Fixture mode is required for authoring and deterministic CI.
 
 `--automation-root` points to the consuming application's
 `runtime-validation/` directory, not to the v3 runner directory.
 
-Fixture-reviewed scenarios may run in fixture CI. Release or live acceptance
-requires a successful live Qt run record for the same reviewed scenario.
+Fixture-reviewed scenarios may run in fixture CI and produce non-release-ready
+proof. Release or live acceptance requires a successful live Qt run record for
+the same reviewed scenario and locator hashes.

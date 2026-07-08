@@ -29,6 +29,7 @@ class AsyncTransport(Protocol):
 
 
 TransportFactory = Callable[[str, dict[str, str]], Awaitable[AsyncTransport]]
+_TEST_TRANSPORT_FACTORY: TransportFactory | None = None
 
 
 class BridgeClient:
