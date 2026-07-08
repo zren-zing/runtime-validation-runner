@@ -70,6 +70,7 @@ def author(
     runtime_config: str | Path,
     fixture: str | Path,
     output_dir: str | Path,
+    generated_output_dir: str | Path | None = None,
     subagent_io: SubAgentIO,
     max_iterations: int = 8,
 ) -> dict[str, object]:
@@ -78,6 +79,7 @@ def author(
 
     _validate_runtime_inputs(automation_root, locators, runtime_config)
     output_root = runner._resolve_path_under_root(automation_root, output_dir, must_exist=False)
+    generated_root = _resolve_generated_output_dir(output_root, generated_output_dir)
     entries: list[dict[str, Any]] = []
     transcript: list[dict[str, object]] = []
     last_observation: dict[str, Any] | None = None
@@ -148,6 +150,7 @@ def author(
                 automation_root=automation_root,
                 fixture=fixture,
                 output_root=output_root,
+                generated_root=generated_root,
                 goal=goal,
                 runtime_config=runtime_config,
                 entries=entries,
@@ -280,6 +283,7 @@ def _complete_author_run(
     automation_root: str | Path,
     fixture: str | Path,
     output_root: Path,
+    generated_root: Path,
     goal: str,
     runtime_config: str | Path,
     entries: list[dict[str, Any]],
@@ -312,13 +316,12 @@ def _complete_author_run(
         restricted_artifacts=[],
         artifact_hashes={state_path: state_digest, transcript_path: transcript_digest},
     )
-    export_dir = output_root / "generated"
     root = Path(automation_root).resolve()
     try:
         export_result = export_drafts(
             automation_root=automation_root,
             trace=bundle.trace_path.relative_to(root),
-            output_dir=export_dir.relative_to(root),
+            output_dir=generated_root.relative_to(root),
         )
     except Exception as error:
         _raise_with_diagnosis(
@@ -377,6 +380,26 @@ def _complete_author_run(
             subagent_io=subagent_io,
             transcript=transcript,
             evidence_paths=[failure_path],
+        )
+    try:
+        _reject_manual_reviewed_artifacts(
+            scenario_path=Path(str(export_result["scenarioPath"])),
+            locator_path=Path(str(export_result["locatorPath"])),
+        )
+    except WorkflowError as error:
+        _raise_with_diagnosis(
+            automation_root=automation_root,
+            output_root=output_root,
+            failed_command="review",
+            error=error,
+            subagent_io=subagent_io,
+            transcript=transcript,
+            evidence_paths=[
+                Path(str(safety_result["reportPath"])),
+                Path(str(proof_result["proofPath"])),
+                bundle.trace_path,
+            ],
+            safe_to_rerun=False,
         )
     reviewed_dir = output_root / "reviewed"
     reviewed_scenario_path = reviewed_dir / "reviewed-scenario.yaml"
@@ -608,6 +631,22 @@ def _copy_run_result(source: Path, destination: Path) -> None:
     temp.replace(destination)
 
 
+def _reject_manual_reviewed_artifacts(*, scenario_path: Path, locator_path: Path) -> None:
+    scenario = _load_yaml_mapping(scenario_path)
+    review = _mapping(_mapping(scenario.get("metadata")).get("review"))
+    if review.get("state") == "reviewed":
+        raise WorkflowError("Generated scenario must not have reviewed state before review command", status=2)
+    locators = _mapping(_load_yaml_mapping(locator_path).get("locators"))
+    for target, locator in locators.items():
+        bridge = _mapping(_mapping(locator).get("bridge"))
+        locator_review = _mapping(bridge.get("review"))
+        if locator_review.get("state") == "reviewed":
+            raise WorkflowError(
+                f"Generated locator {target} must not have reviewed state before review command",
+                status=2,
+            )
+
+
 def _raise_with_diagnosis(
     *,
     automation_root: str | Path,
@@ -715,6 +754,18 @@ def _required_option(options: dict[str, Any], name: str) -> str:
     if not isinstance(value, str) or not value:
         raise WorkflowError(f"SubAgent act plan requires {name}", status=2)
     return value
+
+
+def _resolve_generated_output_dir(output_root: Path, generated_output_dir: str | Path | None) -> Path:
+    requested = Path("generated") if generated_output_dir is None else Path(generated_output_dir)
+    root = output_root.resolve()
+    target = requested.resolve() if requested.is_absolute() else (output_root / requested).resolve()
+    if not target.is_relative_to(root):
+        raise WorkflowError(
+            f"generated output dir must stay under output dir: {requested.as_posix()}",
+            status=2,
+        )
+    return target
 
 
 def _load_jsonl(path: Path) -> list[dict[str, object]]:

@@ -1750,7 +1750,7 @@ Implementation note:
 - Modify: `SKILL.md`
 - Modify: `README.md`
 
-- [ ] **Step 1: Add failing end-to-end tests**
+- [x] **Step 1: Add failing end-to-end tests**
 
 Required tests:
 
@@ -1764,7 +1764,7 @@ test_author_e2e_reviewed_fixture_result_is_not_release_ready
 test_author_e2e_uses_configured_generated_output_dir
 ```
 
-- [ ] **Step 2: Implement the full fixture authoring lane**
+- [x] **Step 2: Implement the full fixture authoring lane**
 
 The fixture authoring lane must execute:
 
@@ -1783,7 +1783,7 @@ run reviewed fixture scenario
 release-gate fixture result with releaseReady false
 ```
 
-- [ ] **Step 3: Preserve generated/reviewed boundaries**
+- [x] **Step 3: Preserve generated/reviewed boundaries**
 
 Assertions:
 
@@ -1794,7 +1794,7 @@ fixture proof never sets releaseReady true
 manual edited reviewed state without review stamp fails validation
 ```
 
-- [ ] **Step 4: Update user-facing docs**
+- [x] **Step 4: Update user-facing docs**
 
 `SKILL.md` and `README.md` must show the natural-language authoring path first:
 
@@ -1805,7 +1805,7 @@ rvr-v3 author --automation-root <root> --goal "<goal>" --locators <locators> --r
 Manual `validate`, `observe`, `act`, `export`, `review`, and `run` commands
 remain reference/debugging surfaces.
 
-- [ ] **Step 5: Verify**
+- [x] **Step 5: Verify**
 
 Run:
 
@@ -1821,6 +1821,25 @@ Expected: a natural-language fixture authoring run produces generated
 artifacts under the configured generated output directory, review evidence,
 reviewed fixture artifacts, and a non-release-ready fixture result without
 manual artifact preparation.
+
+Implementation note:
+
+- Added end-to-end authoring coverage for natural-language fixture authoring,
+  generated/reviewed artifact separation, safety-before-proof-before-review
+  ordering, fixture `releaseReady: false`, and configured generated output
+  directories.
+- Added `--generated-output-dir` to `author`, defaulting to `generated` under
+  `--output-dir` and rejecting paths outside the output directory.
+- Author now rejects any generated scenario or locator draft that already has
+  `review.state: reviewed` before the review command, including forged
+  `reviewStamp` dictionaries.
+- Updated README and SKILL guidance so the natural-language authoring path is
+  first. Bare CLI/CI examples include `--subagent-script`; the skill runtime
+  adapter may omit that fixture adapter when dispatching real SubAgents.
+- Verified with spec review, quality review fixes,
+  `python -m pytest tests -q`,
+  `python C:/Users/HP/.codex/skills/.system/skill-creator/scripts/quick_validate.py runtime-validation-runner-v3`,
+  and `git diff --check`.
 
 ## Task 20A: Locator Bootstrap And Candidate Discovery
 

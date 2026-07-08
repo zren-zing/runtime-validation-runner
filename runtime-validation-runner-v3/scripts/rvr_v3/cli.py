@@ -165,6 +165,7 @@ def add_author_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--runtime-config")
     parser.add_argument("--fixture")
     parser.add_argument("--output-dir")
+    parser.add_argument("--generated-output-dir")
     parser.add_argument("--subagent-script")
     parser.add_argument("--max-iterations", type=int, default=8)
     add_json_option(parser)
@@ -410,6 +411,7 @@ def handle_author(args: argparse.Namespace) -> int:
             runtime_config=args.runtime_config,
             fixture=args.fixture,
             output_dir=args.output_dir,
+            generated_output_dir=args.generated_output_dir,
             subagent_io=JsonlSubAgentIO(script),
             max_iterations=args.max_iterations,
         )

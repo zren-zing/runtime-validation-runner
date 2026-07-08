@@ -34,7 +34,16 @@ only for bounded reasoning tasks.
 Use this default sequence for v3 work:
 
 ```powershell
-rvr-v3 author --automation-root <root> --goal "<natural language goal>" --locators <locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir> --subagent-script <subagent-script.jsonl> --json
+rvr-v3 author --automation-root <root> --goal "<goal>" --locators <locators> --runtime-config <runtime-config> --fixture <fixture> --output-dir build/rvr-v3 --generated-output-dir generated --subagent-script <subagent-script.jsonl>
+```
+
+The skill runtime adapter may omit this CLI fixture adapter parameter when it
+dispatches real SubAgents directly; bare CLI/CI uses --subagent-script.
+
+Manual validate/observe/act/export/review/run commands remain reference/debug
+surfaces:
+
+```powershell
 rvr-v3 validate --automation-root <root> --scenario <scenario-yaml> --locators <locators-yaml> --runtime-config <runtime-config-yaml>
 rvr-v3 observe --automation-root <root> --fixture <bridge-fixture.json> --output-dir <output-dir> --json
 rvr-v3 explore --automation-root <root> --goal "<goal>" --locators <locators-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir>
@@ -65,7 +74,7 @@ producing current artifacts before `review`. The safety report is hash-bound to
 the current trace, scenario, and locators; the review gate rejects stale
 scenario or locator hashes and does not require proof for unused locators.
 
-## Skill Runtime Adapter
+## Skill runtime adapter contract
 
 When real SubAgent capability is available, do not pass arbitrary LLM text to
 the CLI. Use this handshake:

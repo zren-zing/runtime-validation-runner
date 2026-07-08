@@ -18,6 +18,27 @@ Application-specific artifacts live in the consuming Qt project under a
 consumer-owned `runtime-validation/` directory. The v3 runner receives that path
 through `--automation-root`.
 
+## Authoring Path
+
+Start with natural-language artifact authoring:
+
+```powershell
+rvr-v3 author --automation-root <root> --goal "<goal>" --locators <locators> --runtime-config <runtime-config> --fixture <fixture> --output-dir build/rvr-v3 --generated-output-dir generated --subagent-script <subagent-script.jsonl>
+```
+
+The skill runtime adapter may omit this CLI fixture adapter parameter when it
+dispatches real SubAgents directly; bare CLI/CI uses --subagent-script.
+
+The author lane observes the fixture, asks `scenario-explorer` for bounded next
+actions, exports generated scenario and locator drafts, requests
+`safety-reviewer`, proves locator uniqueness, promotes only through
+`rvr-v3 review`, runs the reviewed fixture scenario, and writes a fixture
+release gate result with `releaseReady: false`.
+
+Manual validate/observe/act/export/review/run commands remain reference/debug
+surfaces. Use them to inspect or reproduce an individual gate, not as the
+preferred authoring path.
+
 ## Direction
 
 V3 is for Qt/QML applications where external Windows UI Automation is not
