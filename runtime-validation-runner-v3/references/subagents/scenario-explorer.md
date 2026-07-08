@@ -90,6 +90,34 @@ For a blocked exploration:
 Allowed `status` values are `next-action`, `observe-required`, `complete`, and
 `blocked`.
 
+For an observation request:
+
+```json
+{
+  "status": "observe-required",
+  "reason": "The previous observation is stale after navigation.",
+  "neededEvidence": ["fresh sanitized rvr-v3 observe output"]
+}
+```
+
+For a completed exploration:
+
+```json
+{
+  "status": "complete",
+  "reason": "The goal is satisfied and the trace can be exported.",
+  "trace": "runs/latest/trace.json"
+}
+```
+
+## Command Plan Mapping
+
+- `next-action` maps to `rvr-v3 act` with `action`, `target`, and
+  `postcondition`.
+- `observe-required` maps to `rvr-v3 observe`.
+- `complete` maps to `rvr-v3 export`; include `trace` when known.
+- `blocked` does not map to a runner command.
+
 ## Stop Conditions
 
 Stop and return `blocked` when:

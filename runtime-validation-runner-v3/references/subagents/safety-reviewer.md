@@ -62,15 +62,21 @@ The SubAgent must not:
 
 Return one JSON object shaped as a `SafetyReviewReport`.
 
+Hash sources must match the runner review gate:
+
+- `traceHash: sha256 of the trace JSON file bytes`
+- `scenarioHash: canonical_digest(scenario_hash_payload(scenario))`
+- `locatorHash: canonical_digest(locators)`
+
 ```json
 {
   "apiVersion": "runtime-validation-runner-v3/v1",
   "kind": "SafetyReviewReport",
   "status": "passed",
   "reviewer": "safety-reviewer",
-  "traceHash": "sha256:example",
-  "scenarioHash": "sha256:example",
-  "locatorHash": "sha256:example",
+  "traceHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "scenarioHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "locatorHash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
   "blockingFindings": [],
   "nonBlockingFindings": [
     {
@@ -82,6 +88,12 @@ Return one JSON object shaped as a `SafetyReviewReport`.
 ```
 
 Set `status` to `failed` when `blockingFindings` is not empty.
+
+## Command Plan Mapping
+
+- A `passed` report maps to a `review` command plan that requires scenario,
+  locators, safety report, trace, and uniqueness proof artifacts.
+- A `failed` report does not map to a runner command.
 
 ## Stop Conditions
 
@@ -113,9 +125,9 @@ rvr-v3 review. Inputs: <scenario YAML>, <locator YAML>, <trace summary>,
   "kind": "SafetyReviewReport",
   "status": "failed",
   "reviewer": "safety-reviewer",
-  "traceHash": "sha256:trace",
-  "scenarioHash": "sha256:scenario",
-  "locatorHash": "sha256:locator",
+  "traceHash": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "scenarioHash": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "locatorHash": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
   "blockingFindings": [
     {
       "severity": "high",

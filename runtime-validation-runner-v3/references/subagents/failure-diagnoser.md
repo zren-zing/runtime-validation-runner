@@ -89,6 +89,9 @@ Allowed `category` values are `product-behavior`, `locator-drift`,
 `bridge-protocol`, `scenario-assertion`, `environment`, `evidence-policy`,
 `review-gate`, and `unknown`.
 
+Optional `recommendedCommand` values for `diagnosed` are `validate`,
+`observe`, and `run`. Do not recommend `act` from failure diagnosis.
+
 ## Stop Conditions
 
 Return `status: "needs-evidence"` when:
@@ -98,6 +101,25 @@ Return `status: "needs-evidence"` when:
 - Scenario or locator files do not match the trace hashes.
 - The failure could be caused by multiple categories with equal likelihood and
   one more safe observe/validate command would disambiguate it.
+
+For missing evidence:
+
+```json
+{
+  "status": "needs-evidence",
+  "reason": "The current page state is required to classify the failed postcondition.",
+  "neededEvidence": ["sanitized rvr-v3 observe output"],
+  "recommendedCommand": "observe",
+  "safeToRerun": false
+}
+```
+
+## Command Plan Mapping
+
+- `diagnosed` maps to the optional `recommendedCommand` when it is `validate`,
+  `observe`, or `run`; otherwise it produces no runner command.
+- `needs-evidence` maps only to `observe` or `validate`.
+- Failure diagnosis must not produce a mutating `act` command plan.
 
 ## Example Prompt
 

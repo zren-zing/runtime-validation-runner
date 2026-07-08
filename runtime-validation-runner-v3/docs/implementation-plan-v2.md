@@ -1092,6 +1092,927 @@ smoke for `observe` using the implemented evidence-writing contract with
 `--output-dir`; the command above was corrected to match the Task 6 CLI
 contract. Old surfaces diff check and `git diff --check` both exited 0.
 
+## Post-Task-13 Gap Closure
+
+Task 1-13 produced a fixture-first runner, but follow-up review found that the
+original skill architecture is still incomplete. The remaining target is not
+manual artifact preparation. The target is:
+
+```text
+natural-language user goal
+  -> SKILL.md main entry
+  -> scenario-explorer SubAgent
+  -> validated SubAgent JSON
+  -> bounded runner command plan
+  -> rvr-v3 observe/act/export/review/run
+  -> generated artifacts and review evidence
+  -> safety-reviewer and failure-diagnoser gates
+```
+
+The next tasks close this gap without allowing SubAgents to bypass the runner.
+SubAgents produce advisory JSON only. The main skill/orchestrator validates the
+JSON, maps it to a command plan, and invokes the runner safety gates.
+
+## Task 14: Skill Entry And SubAgent Contracts
+
+**Files:**
+- Create: `SKILL.md`
+- Create: `agents/openai.yaml`
+- Create: `references/subagents/scenario-explorer.md`
+- Create: `references/subagents/safety-reviewer.md`
+- Create: `references/subagents/failure-diagnoser.md`
+- Test: `tests/test_skill_architecture.py`
+
+- [x] **Step 1: Add failing skill architecture tests**
+
+Required tests:
+
+```text
+test_skill_has_valid_frontmatter_and_entry_sections
+test_openai_agent_metadata_points_to_skill
+test_required_subagent_docs_exist
+test_subagent_docs_forbid_direct_bridge_or_review_promotion
+```
+
+- [x] **Step 2: Add the skill entry**
+
+`SKILL.md` must define:
+
+```text
+when to use v3
+consumer artifact layout
+default rvr-v3 workflow
+SubAgent dispatch rules
+safety invariants
+resource navigation
+```
+
+- [x] **Step 3: Add SubAgent role documents**
+
+The role documents must define:
+
+```text
+scenario-explorer: observes evidence and proposes one next action or completion
+safety-reviewer: reviews generated artifacts, traces, and safety policy
+failure-diagnoser: classifies failures and recommends safe next evidence
+```
+
+SubAgent documents must explicitly forbid:
+
+```text
+direct Qt bridge calls
+direct file mutation
+manual review.state reviewed promotion
+claiming execution success without runner output
+```
+
+- [x] **Step 4: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_skill_architecture.py -q
+python C:/Users/HP/.codex/skills/.system/skill-creator/scripts/quick_validate.py runtime-validation-runner-v3
+```
+
+Expected: tests and skill validation pass.
+
+Task 14 implementation note: completed in commit
+`32323a1 feat(rvr-v3): add skill entry and subagent contracts`. The skill
+entry, agent metadata, and three SubAgent contract documents exist, and
+architecture tests protect their presence and core prohibitions.
+
+## Task 15: SubAgent Contract Hardening And Command Plans
+
+**Files:**
+- Create: `scripts/rvr_v3/subagent_contracts.py`
+- Create: `tests/test_subagent_contracts.py`
+- Modify: `SKILL.md`
+- Modify: `references/subagents/scenario-explorer.md`
+- Modify: `references/subagents/safety-reviewer.md`
+- Modify: `references/subagents/failure-diagnoser.md`
+- Create: `docs/skill-subagent-contract-hardening-plan.md`
+
+- [ ] **Step 1: Add failing contract tests**
+
+Required tests:
+
+```text
+test_skill_cli_examples_parse_with_current_cli
+test_subagent_json_examples_validate
+test_scenario_explorer_next_action_maps_to_act
+test_scenario_explorer_rejects_unsupported_runner_action
+test_scenario_explorer_observe_required_maps_to_observe
+test_scenario_explorer_complete_maps_to_export
+test_safety_reviewer_passed_maps_to_review_requirements
+test_failure_diagnoser_never_maps_to_act
+test_unknown_subagent_fields_fail_except_metadata
+test_bad_hash_fields_fail
+```
+
+- [ ] **Step 2: Implement the contract layer**
+
+Create:
+
+```python
+class ContractError(ValueError): ...
+
+def validate_subagent_output(role: str, payload: dict[str, object]) -> None: ...
+
+def command_plan_from_subagent_output(role: str, payload: dict[str, object]) -> dict[str, object]: ...
+```
+
+Rules:
+
+```text
+role must be scenario-explorer, safety-reviewer, or failure-diagnoser
+unknown fields fail except metadata
+hashes must use sha256:<64 lowercase hex>
+scenario-explorer statuses: next-action, observe-required, complete, blocked
+safety-reviewer statuses: passed, failed
+failure-diagnoser statuses: diagnosed, needs-evidence
+only scenario-explorer next-action may produce act
+scenario-explorer next-action action must be supported by the current runner
+failure-diagnoser may recommend only validate, observe, or run
+```
+
+The initial supported `scenario-explorer` action set is:
+
+```text
+focus
+click
+toggle
+```
+
+`type` and `select` remain invalid SubAgent next actions until runner value
+plumbing is implemented. This prevents a validated command plan from naming an
+action that the runner will reject later.
+
+- [ ] **Step 3: Align docs with executable contracts**
+
+Update SubAgent markdown examples so every JSON block validates through
+`validate_subagent_output`. Update `SKILL.md` command examples so every
+`rvr-v3 ...` snippet parses with `build_parser().parse_args()`.
+
+- [ ] **Step 4: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_subagent_contracts.py -q
+python -m pytest tests/test_skill_architecture.py -q
+python -m pytest tests -q
+python C:/Users/HP/.codex/skills/.system/skill-creator/scripts/quick_validate.py runtime-validation-runner-v3
+git diff --check
+```
+
+Expected: contract tests, skill tests, full v3 tests, skill validation, and
+whitespace checks pass.
+
+## Task 16: Natural-Language SubAgent Explore Workflow
+
+**Files:**
+- Create: `scripts/rvr_v3/subagent_workflow.py`
+- Modify: `scripts/rvr_v3/cli.py`
+- Modify: `scripts/rvr_v3/runner.py`
+- Test: `tests/test_subagent_workflow.py`
+- Test: `tests/test_explore_run_export.py`
+- Modify: `SKILL.md`
+
+- [ ] **Step 1: Add failing workflow tests**
+
+Required tests:
+
+```text
+test_author_observes_before_requesting_subagent_action
+test_author_rejects_malformed_subagent_output_before_act
+test_author_requires_runtime_config_before_review_path
+test_author_executes_valid_next_action_through_runner_gate
+test_author_reobserves_after_action
+test_author_exports_when_subagent_reports_complete_with_trace
+test_author_trace_is_export_compatible_generated_trace
+test_author_stops_without_artifacts_when_subagent_blocks
+test_author_enforces_max_iterations
+test_author_writes_workflow_transcript_without_raw_secrets
+```
+
+- [ ] **Step 2: Define deterministic SubAgent I/O adapter**
+
+Create a narrow adapter interface:
+
+```python
+class SubAgentIO(Protocol):
+    def request(self, role: str, prompt: dict[str, object]) -> dict[str, object]: ...
+```
+
+For tests, implement a file-backed or in-memory adapter that returns scripted
+SubAgent JSON. Do not call a real LLM from fixture CI.
+
+- [ ] **Step 3: Implement `author` orchestration**
+
+Add a public function:
+
+```python
+def author(
+    *,
+    automation_root: str | Path,
+    goal: str,
+    locators: str | Path,
+    runtime_config: str | Path,
+    fixture: str | Path,
+    output_dir: str | Path,
+    subagent_io: SubAgentIO,
+    max_iterations: int = 8,
+) -> dict[str, object]:
+    ...
+```
+
+The loop must do:
+
+```text
+observe through runner
+validate locators and runtime config before review-capable steps
+send sanitized observation, goal, and prior trace summary to scenario-explorer
+validate SubAgent output
+convert to command plan
+if command == act, execute runner act with required action/target/postcondition
+if command == observe, execute runner observe
+if command == export, execute export from the known trace
+if blocked, stop without generated artifacts
+record a sanitized workflow transcript
+```
+
+`author` must write an export-compatible `ActionTrace`:
+
+```text
+kind == ActionTrace
+status == passed
+scenarioId starts with generated:
+entries use the same action/wait/observe shape as explore traces
+artifactHashes reference sanitized/ or restricted/ evidence
+```
+
+Do not make `export` accept arbitrary non-generated traces. Either write author
+traces in the existing generated trace shape or intentionally extend
+`export._validate_trace` to accept `scenarioId` values generated by `author`
+while preserving the `generated:` prefix and all existing safety checks.
+
+- [ ] **Step 4: Add CLI entry**
+
+Add:
+
+```text
+rvr-v3 author \
+  --automation-root <root> \
+  --goal "<natural language goal>" \
+  --locators <locators-yaml> \
+  --runtime-config <runtime-config-yaml> \
+  --fixture <bridge-fixture-json> \
+  --output-dir <output-dir> \
+  --subagent-script <jsonl> \
+  [--max-iterations <n>] \
+  [--json]
+```
+
+`--subagent-script` is a deterministic fixture/testing adapter for CI. The
+skill runtime may supply a real SubAgent adapter outside fixture tests, but the
+runner must never execute unvalidated SubAgent text.
+
+- [ ] **Step 5: Define the Skill-runtime adapter handshake**
+
+`SKILL.md` must include an operator-facing handshake that the Codex skill uses
+when it has real SubAgent capability:
+
+```text
+1. Read the current author workflow state from the runner transcript.
+2. Dispatch scenario-explorer with the sanitized observation and user goal.
+3. Pass only the SubAgent JSON object back to the runner contract layer.
+4. Let the runner validate JSON and execute the bounded command plan.
+5. Repeat until complete or blocked.
+```
+
+This is deliberately not a CLI flag for arbitrary LLM text. The CLI
+`--subagent-script` remains the deterministic test adapter; the skill runtime
+owns real SubAgent dispatch and must use the same JSON contract.
+
+- [ ] **Step 6: De-emphasize hardcoded `explore` planner**
+
+Keep existing `explore --goal` behavior for backward-compatible fixture smoke,
+but update `SKILL.md` to use `author` for natural-language SubAgent authoring.
+Document `explore` as deterministic fixture smoke unless and until it delegates
+to the same workflow.
+
+- [ ] **Step 7: Sync CLI docs early**
+
+Update `docs/runner-cli.md` in this task, not at the end of the project, so it
+lists the current command set including `release-gate` and `author`. Add a
+regression test that compares documented commands with `cli.COMMANDS`.
+
+- [ ] **Step 8: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_subagent_workflow.py -q
+python -m pytest tests/test_explore_run_export.py -q
+python -m pytest tests/test_skill_architecture.py -q
+python -m pytest tests -q
+```
+
+Expected: workflow tests pass; existing explore/run/export behavior remains
+stable.
+
+## Task 17: Locator Uniqueness Proof Generation
+
+**Files:**
+- Create: `scripts/rvr_v3/uniqueness.py`
+- Modify: `scripts/rvr_v3/cli.py`
+- Modify: `scripts/rvr_v3/review.py`
+- Test: `tests/test_uniqueness_proof.py`
+- Test: `tests/test_review_gate.py`
+- Modify: `SKILL.md`
+- Modify: `docs/runner-cli.md`
+
+- [ ] **Step 1: Add failing uniqueness tests**
+
+Required tests:
+
+```text
+test_prove_locators_writes_fixture_uniqueness_proof
+test_prove_locators_rejects_duplicate_visible_targets
+test_prove_locators_rejects_missing_target
+test_prove_locators_hashes_current_scenario_and_locators
+test_review_accepts_generated_uniqueness_proof
+test_review_rejects_uniqueness_proof_for_stale_locators
+```
+
+- [ ] **Step 2: Implement proof generation**
+
+Create:
+
+```python
+def prove_locators(
+    *,
+    automation_root: str | Path,
+    scenario: str | Path,
+    locators: str | Path,
+    fixture: str | Path,
+    output_dir: str | Path,
+    proof_mode: str = "fixture",
+) -> dict[str, object]:
+    ...
+```
+
+The proof artifact must be:
+
+```json
+{
+  "apiVersion": "runtime-validation-runner-v3/v1",
+  "kind": "UniquenessProof",
+  "status": "passed",
+  "proofMode": "fixture",
+  "scenarioHash": "sha256:<current scenario hash>",
+  "locatorHash": "sha256:<current locator hash>",
+  "targets": [
+    {"target": "login.username", "candidateCount": 1}
+  ]
+}
+```
+
+- [ ] **Step 3: Add CLI entry**
+
+Add:
+
+```text
+rvr-v3 prove-locators \
+  --automation-root <root> \
+  --scenario <scenario-yaml> \
+  --locators <locators-yaml> \
+  --fixture <bridge-fixture-json> \
+  --output-dir <output-dir> \
+  [--json]
+```
+
+- [ ] **Step 4: Integrate with author workflow**
+
+After `author` exports generated scenario and locator drafts, it must be able
+to invoke `prove-locators` before review. If the proof fails, author stops and
+writes a diagnosis-ready failure artifact instead of promoting anything.
+
+- [ ] **Step 5: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_uniqueness_proof.py -q
+python -m pytest tests/test_review_gate.py -q
+python -m pytest tests -q
+```
+
+Expected: uniqueness proof is generated by the workflow and accepted by the
+existing review gate when hashes match.
+
+## Task 18: Safety Reviewer Artifact Workflow
+
+**Files:**
+- Create: `scripts/rvr_v3/safety_review.py`
+- Modify: `scripts/rvr_v3/subagent_workflow.py`
+- Modify: `scripts/rvr_v3/cli.py`
+- Test: `tests/test_safety_review_workflow.py`
+- Test: `tests/test_subagent_contracts.py`
+- Modify: `references/subagents/safety-reviewer.md`
+- Modify: `SKILL.md`
+
+- [ ] **Step 1: Add failing safety workflow tests**
+
+Required tests:
+
+```text
+test_safety_review_validates_subagent_report_before_write
+test_safety_review_writes_report_artifact
+test_safety_review_rejects_hash_mismatch
+test_safety_review_failed_report_blocks_review
+test_author_runs_safety_review_after_export
+```
+
+- [ ] **Step 2: Implement safety report writer**
+
+Create:
+
+```python
+def write_safety_review_report(
+    *,
+    automation_root: str | Path,
+    scenario: str | Path,
+    locators: str | Path,
+    trace: str | Path,
+    subagent_report: dict[str, object],
+    output_dir: str | Path,
+) -> dict[str, object]:
+    ...
+```
+
+The function must:
+
+```text
+validate safety-reviewer JSON through subagent_contracts
+verify traceHash, scenarioHash, and locatorHash match current files
+write safety-review-report.json under output_dir
+return the report path
+```
+
+- [ ] **Step 3: Add CLI entry**
+
+Add:
+
+```text
+rvr-v3 safety-review \
+  --automation-root <root> \
+  --scenario <generated-scenario-yaml> \
+  --locators <generated-locators-yaml> \
+  --trace <trace-json> \
+  --subagent-report <safety-report-json> \
+  --output-dir <output-dir> \
+  [--json]
+```
+
+- [ ] **Step 4: Integrate with author workflow**
+
+After export, `author` requests `safety-reviewer`, validates the response,
+writes the safety report artifact, then proceeds to uniqueness proof and review
+only when the report status is `passed`.
+
+- [ ] **Step 5: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_safety_review_workflow.py -q
+python -m pytest tests/test_subagent_contracts.py -q
+python -m pytest tests -q
+```
+
+Expected: safety review artifacts are generated, hash-bound, and enforced
+before review.
+
+## Task 19: Failure Diagnoser Artifact Workflow
+
+**Files:**
+- Create: `scripts/rvr_v3/diagnostics.py`
+- Modify: `scripts/rvr_v3/subagent_workflow.py`
+- Modify: `scripts/rvr_v3/cli.py`
+- Test: `tests/test_failure_diagnostics_workflow.py`
+- Modify: `references/subagents/failure-diagnoser.md`
+- Modify: `SKILL.md`
+
+- [ ] **Step 1: Add failing diagnostics tests**
+
+Required tests:
+
+```text
+test_diagnose_validates_failure_diagnoser_output_before_write
+test_diagnose_writes_diagnosis_artifact
+test_diagnose_never_executes_mutating_action
+test_author_writes_diagnosis_when_act_fails
+test_author_writes_diagnosis_when_review_gate_fails
+```
+
+- [ ] **Step 2: Implement diagnosis writer**
+
+Create:
+
+```python
+def write_diagnosis(
+    *,
+    automation_root: str | Path,
+    failure_context: dict[str, object],
+    subagent_report: dict[str, object],
+    output_dir: str | Path,
+) -> dict[str, object]:
+    ...
+```
+
+Rules:
+
+```text
+validate failure-diagnoser JSON through subagent_contracts
+write failure-diagnosis.json
+include failure command, sanitized error, evidence paths, and safeToRerun
+never execute recommendedCommand in this function
+never allow recommendedCommand act
+```
+
+- [ ] **Step 3: Add CLI entry**
+
+Add:
+
+```text
+rvr-v3 diagnose \
+  --automation-root <root> \
+  --failure-context <failure-context-json> \
+  --subagent-report <diagnosis-json> \
+  --output-dir <output-dir> \
+  [--json]
+```
+
+- [ ] **Step 4: Integrate with author workflow**
+
+When observe, act, export, safety review, uniqueness proof, review, run, or
+release gate fails, `author` must collect sanitized failure context, request
+`failure-diagnoser`, validate the response, write a diagnosis artifact, and
+stop. It may surface a recommended safe command but must not auto-run mutating
+actions from diagnosis.
+
+- [ ] **Step 5: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_failure_diagnostics_workflow.py -q
+python -m pytest tests/test_subagent_contracts.py -q
+python -m pytest tests -q
+```
+
+Expected: failed workflows produce bounded diagnosis artifacts and never let
+diagnosis trigger `act`.
+
+## Task 20: End-To-End Generated Artifact Authoring
+
+**Files:**
+- Modify: `scripts/rvr_v3/subagent_workflow.py`
+- Modify: `scripts/rvr_v3/cli.py`
+- Test: `tests/test_author_e2e.py`
+- Modify: `templates/`
+- Modify: `SKILL.md`
+- Modify: `README.md`
+
+- [ ] **Step 1: Add failing end-to-end tests**
+
+Required tests:
+
+```text
+test_author_e2e_from_natural_language_to_generated_artifacts
+test_skill_runtime_adapter_contract_is_documented
+test_author_e2e_promotes_only_after_safety_and_uniqueness
+test_author_e2e_rejects_manual_reviewed_state
+test_author_e2e_generated_artifacts_are_initially_generated
+test_author_e2e_reviewed_fixture_result_is_not_release_ready
+test_author_e2e_uses_configured_generated_output_dir
+```
+
+- [ ] **Step 2: Implement the full fixture authoring lane**
+
+The fixture authoring lane must execute:
+
+```text
+author natural-language goal
+observe
+scenario-explorer next-action
+act
+observe
+scenario-explorer complete
+export generated scenario and locators to generated/
+safety-reviewer report artifact
+prove-locators uniqueness proof
+review promotion
+run reviewed fixture scenario
+release-gate fixture result with releaseReady false
+```
+
+- [ ] **Step 3: Preserve generated/reviewed boundaries**
+
+Assertions:
+
+```text
+exported artifacts are generated before review
+only review command writes reviewed state
+fixture proof never sets releaseReady true
+manual edited reviewed state without review stamp fails validation
+```
+
+- [ ] **Step 4: Update user-facing docs**
+
+`SKILL.md` and `README.md` must show the natural-language authoring path first:
+
+```powershell
+rvr-v3 author --automation-root <root> --goal "<goal>" --locators <locators> --runtime-config <runtime-config> --fixture <fixture> --output-dir build/rvr-v3 --generated-output-dir generated
+```
+
+Manual `validate`, `observe`, `act`, `export`, `review`, and `run` commands
+remain reference/debugging surfaces.
+
+- [ ] **Step 5: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_author_e2e.py -q
+python -m pytest tests -q
+python C:/Users/HP/.codex/skills/.system/skill-creator/scripts/quick_validate.py runtime-validation-runner-v3
+git diff --check
+```
+
+Expected: a natural-language fixture authoring run produces generated
+artifacts under the configured generated output directory, review evidence,
+reviewed fixture artifacts, and a non-release-ready fixture result without
+manual artifact preparation.
+
+## Task 20A: Locator Bootstrap And Candidate Discovery
+
+**Files:**
+- Create: `scripts/rvr_v3/locator_bootstrap.py`
+- Modify: `scripts/rvr_v3/cli.py`
+- Modify: `scripts/rvr_v3/subagent_workflow.py`
+- Test: `tests/test_locator_bootstrap.py`
+- Modify: `SKILL.md`
+- Modify: `docs/runner-cli.md`
+
+- [ ] **Step 1: Add failing bootstrap tests**
+
+Required tests:
+
+```text
+test_bootstrap_locators_from_fixture_tree
+test_bootstrap_locators_marks_all_locators_generated
+test_bootstrap_locators_rejects_ambiguous_duplicate_test_ids
+test_author_can_start_with_locator_candidates_instead_of_reviewed_locators
+test_author_does_not_require_user_to_handwrite_generated_locator_artifacts
+```
+
+- [ ] **Step 2: Implement candidate extraction**
+
+Create:
+
+```python
+def bootstrap_locators(
+    *,
+    automation_root: str | Path,
+    fixture: str | Path,
+    output_dir: str | Path,
+) -> dict[str, object]:
+    ...
+```
+
+Rules:
+
+```text
+read the current fixture or live tree through the runner backend
+extract stable testId/objectName/page/role candidates
+write generated-locator-candidates.yaml
+mark every candidate review.state generated
+fail on duplicate visible candidates with the same stable identity
+do not promote anything to reviewed
+```
+
+- [ ] **Step 3: Add CLI entry**
+
+Add:
+
+```text
+rvr-v3 bootstrap-locators \
+  --automation-root <root> \
+  --fixture <bridge-fixture-json> \
+  --output-dir generated \
+  [--json]
+```
+
+- [ ] **Step 4: Integrate with author workflow**
+
+`author` may accept either:
+
+```text
+--locators <existing locator catalog>
+--bootstrap-locators
+```
+
+When `--bootstrap-locators` is used, `author` creates generated locator
+candidates first, uses them for exploration, and still requires
+`prove-locators` plus `review` before any locator becomes reviewed.
+
+- [ ] **Step 5: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_locator_bootstrap.py -q
+python -m pytest tests/test_author_e2e.py -q
+python -m pytest tests -q
+```
+
+Expected: the workflow can start from natural-language goal plus observable
+bridge state and does not require the user to hand-author generated locator
+artifacts.
+
+## Task 21: Live Bridge Backend Main Path
+
+**Files:**
+- Modify: `scripts/rvr_v3/runner.py`
+- Modify: `scripts/rvr_v3/bridge_client.py`
+- Modify: `scripts/rvr_v3/cli.py`
+- Modify: `scripts/rvr_v3/release_gate.py`
+- Test: `tests/test_live_bridge_runner.py`
+- Test: `tests/test_release_gate.py`
+- Modify: `docs/runner-cli.md`
+- Modify: `SKILL.md`
+
+- [ ] **Step 1: Add failing live backend tests**
+
+Required tests:
+
+```text
+test_observe_can_use_live_bridge_url_and_token_env
+test_act_can_use_live_bridge_url_and_token_env
+test_run_can_write_live_success_record
+test_release_gate_requires_live_record_for_release_ready
+test_live_backend_rejects_missing_token_env_before_connect
+test_live_backend_requires_bridge_session_id
+test_live_backend_requires_window_binding
+test_live_backend_rejects_non_loopback_url
+test_live_backend_rejects_stale_session_response
+test_live_backend_rejects_wrong_window_response
+```
+
+- [ ] **Step 2: Add backend selection**
+
+Runner commands must choose backend by options:
+
+```text
+--fixture -> FixtureBridge
+--bridge-url + --token-env + --bridge-session-id + --window-binding -> BridgeClient-backed live bridge
+fixture and bridge-url are mutually exclusive for one run
+missing both fails before side effects
+```
+
+The CLI must add and preserve these live-only options:
+
+```text
+--bridge-session-id <id>
+--window-binding <binding>
+```
+
+Do not weaken `BridgeClient` security checks to make live mode easier. The
+runner must pass the existing required session and window binding values into
+`BridgeClient`.
+
+- [ ] **Step 3: Enable live run proof**
+
+`run` with live backend must write:
+
+```json
+{
+  "apiVersion": "runtime-validation-runner-v3/v1",
+  "kind": "RunResult",
+  "executionStatus": "passed",
+  "proofMode": "live",
+  "releaseReady": true,
+  "scenarioHash": "sha256:<current scenario hash>",
+  "locatorHash": "sha256:<current locator hash>"
+}
+```
+
+Only live proof may set `releaseReady: true`.
+
+- [ ] **Step 4: Update docs and skill guidance**
+
+Docs must distinguish:
+
+```text
+fixture authoring and CI: fast deterministic proof, releaseReady false
+live validation: required for releaseReady true
+```
+
+- [ ] **Step 5: Verify**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests/test_live_bridge_runner.py -q
+python -m pytest tests/test_release_gate.py -q
+python -m pytest tests -q
+```
+
+Expected: fixture and live backend paths are both available and release gating
+requires live proof for release readiness.
+
+## Task 22: Final Architecture Verification And Consumer Smoke
+
+**Files:**
+- Modify: `docs/implementation-plan-v2.md`
+- Modify: `README.md`
+- Modify: `SKILL.md`
+- Test: `tests/test_skill_architecture.py`
+- Test: `tests/test_author_e2e.py`
+
+- [ ] **Step 1: Add architecture regression tests**
+
+Required tests:
+
+```text
+test_skill_documents_author_as_primary_natural_language_entry
+test_runner_cli_docs_list_current_commands
+test_no_docs_claim_manual_artifact_preparation_is_required_for_author
+test_subagent_contracts_are_consumed_by_workflow_tests
+```
+
+- [ ] **Step 2: Run local full verification**
+
+Run:
+
+```powershell
+cd runtime-validation-runner-v3
+python -m pytest tests -q
+python C:/Users/HP/.codex/skills/.system/skill-creator/scripts/quick_validate.py runtime-validation-runner-v3
+git diff --check
+```
+
+Expected: all checks pass.
+
+- [ ] **Step 3: Run consumer fixture smoke in unifiedpromax**
+
+Use the consuming project:
+
+```powershell
+cd E:\SuperClientProAi\unifiedpromax
+rvr-v3 author --automation-root runtime-validation --goal "focus username" --runtime-config runtime.yaml --bootstrap-locators --fixture fixtures/bridge-fixture.json --output-dir build/rvr-v3 --generated-output-dir generated --subagent-script fixtures/subagent-author.jsonl --json
+```
+
+Expected:
+
+```text
+author exits 0
+generated artifacts are created under runtime-validation/generated or configured output
+safety-review-report.json exists
+uniqueness-proof.json exists
+reviewed fixture run exists
+releaseReady is false for fixture proof
+no raw secret values appear in sanitized artifacts or workflow transcript
+```
+
+- [ ] **Step 4: Update self-review coverage**
+
+Append a final self-review section mapping:
+
+```text
+SubAgent entry: Tasks 14-16
+generated artifacts without manual preparation: Tasks 16-20A
+uniqueness proof closure: Task 17
+safety/failure artifacts: Tasks 18-19
+fixture/live split and release readiness: Task 21
+consumer smoke: Task 22
+```
+
+Expected: the implementation plan explicitly covers the original
+natural-language + SubAgent + CLI + generated artifacts architecture.
+
 ## Self-Review
 
 Spec coverage:

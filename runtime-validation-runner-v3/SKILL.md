@@ -36,11 +36,12 @@ Use this default sequence for v3 work:
 ```powershell
 rvr-v3 validate --automation-root <root> --scenario <scenario-yaml> --locators <locators-yaml> --runtime-config <runtime-config-yaml>
 rvr-v3 observe --automation-root <root> --fixture <bridge-fixture.json> --output-dir <output-dir> --json
-rvr-v3 explore --automation-root <root> --scenario <scenario-yaml> --locators <locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture.json> --plan <plan-json> --output-dir <output-dir>
+rvr-v3 explore --automation-root <root> --goal "<goal>" --locators <locators-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir>
 rvr-v3 export --automation-root <root> --trace <trace-json> --output-dir <output-dir>
 rvr-v3 review --automation-root <root> --scenario <generated-scenario-yaml> --locators <generated-locators-yaml> --safety-report <safety-report-json> --trace <trace-json> --uniqueness-proof <uniqueness-proof-json>
 rvr-v3 run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir>
-rvr-v3 release-gate --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --run-result <result-json>
+rvr-v3 release-gate --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir>
+rvr-v3 release-gate --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir> --live-success-record <live-success-record-json> --require-live
 ```
 
 Use `validate` before `run`, `review`, or `release-gate`. Use `observe` and
@@ -62,6 +63,9 @@ artifacts and the user goal, not hidden expected answers.
 SubAgent outputs are advisory inputs. Validate their output structure before
 feeding it into `rvr-v3`. Do not treat SubAgent text as proof of successful
 execution, locator uniqueness, safety approval, or release readiness.
+When a SubAgent output validates, convert it to a command plan through the
+contract layer. The command plan names the next `rvr-v3` command and required
+options, but the main skill or operator still invokes the command explicitly.
 
 ## Resource Navigation
 
