@@ -40,6 +40,7 @@ rvr-v3 observe --automation-root <root> --fixture <bridge-fixture.json> --output
 rvr-v3 explore --automation-root <root> --goal "<goal>" --locators <locators-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir>
 rvr-v3 export --automation-root <root> --trace <trace-json> --output-dir <output-dir>
 rvr-v3 safety-review --automation-root <root> --scenario <generated-scenario-yaml> --locators <generated-locators-yaml> --trace <trace-json> --subagent-report <safety-report-json> --output-dir <review-output-dir> --json
+rvr-v3 diagnose --automation-root <root> --failure-context <failure-context-json> --subagent-report <diagnosis-json> --output-dir <diagnostics-output-dir> --json
 rvr-v3 prove-locators --automation-root <root> --scenario <generated-scenario-yaml> --locators <generated-locators-yaml> --fixture <bridge-fixture.json> --output-dir <review-output-dir> --json
 rvr-v3 review --automation-root <root> --scenario <generated-scenario-yaml> --locators <generated-locators-yaml> --safety-report <safety-report-json> --trace <trace-json> --uniqueness-proof <uniqueness-proof-json>
 rvr-v3 run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir>
@@ -52,7 +53,10 @@ Use `validate` before `run`, `review`, or `release-gate`. Use `observe` and
 SubAgent workflow for generated drafts; in the fixture lane it exports drafts,
 requests `safety-reviewer`, writes `safety-review-report.json`, then generates
 `uniqueness-proof.json` only when safety status is `passed`, and returns
-`safetyReportPath` plus `proofPath`. Use `explore` only as deterministic
+`safetyReportPath` plus `proofPath`. If author fails at observe, act, export,
+safety review, uniqueness proof, review, run, or release gate, dispatch
+`failure-diagnoser`, write `diagnostics/failure-diagnosis.json`, and stop; do
+not auto-run a diagnosis `recommendedCommand`. Use `explore` only as deterministic
 fixture smoke for the legacy one-step planner; use `run` for reviewed
 regression scenarios.
 
@@ -74,6 +78,8 @@ the CLI. Use this handshake:
 6. After export, dispatch `safety-reviewer` with the generated scenario,
    generated locators, trace, manifest, and current hash values.
 7. Pass only the returned `SafetyReviewReport` JSON to `rvr-v3 safety-review`.
+8. On any failed author gate, dispatch `failure-diagnoser` with sanitized
+   failure context and pass only the returned JSON to `rvr-v3 diagnose`.
 
 The deterministic `--subagent-script` adapter is for fixture tests and CI. The
 skill runtime owns live SubAgent dispatch and must use the same JSON contract.

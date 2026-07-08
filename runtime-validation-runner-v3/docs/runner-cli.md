@@ -14,7 +14,7 @@ scenarios, and export reviewed artifacts.
 
 ## Command Set
 
-The first CLI has eleven commands:
+The first CLI has twelve commands:
 
 <!-- COMMANDS:START -->
 ```text
@@ -27,6 +27,7 @@ run
 export
 prove-locators
 safety-review
+diagnose
 review
 release-gate
 ```
@@ -188,6 +189,28 @@ Command shape:
 
 ```text
 rvr-v3 safety-review --automation-root <root> --scenario <generated-scenario-yaml> --locators <generated-locators-yaml> --trace <trace-json> --subagent-report <safety-report-json> --output-dir <output-dir> [--json]
+```
+
+## diagnose
+
+Validate and write a `failure-diagnoser` artifact after a runner or author gate
+fails.
+
+Responsibilities:
+
+- Read sanitized failure context from `--failure-context`.
+- Read the SubAgent diagnosis JSON from `--subagent-report`.
+- Validate it against the `failure-diagnoser` SubAgent contract.
+- Write `failure-diagnosis.json` to the requested output directory.
+- Preserve failed command, sanitized error, evidence paths, `safeToRerun`, and
+  any safe recommended command.
+- Never execute `recommendedCommand`; diagnosis is advisory only.
+- Reject `recommendedCommand: act`.
+
+Command shape:
+
+```text
+rvr-v3 diagnose --automation-root <root> --failure-context <failure-context-json> --subagent-report <diagnosis-json> --output-dir <output-dir> [--json]
 ```
 
 ## review

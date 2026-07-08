@@ -247,18 +247,28 @@ def live_success_record(
     )
 
 
-def fixture_run_result(root: Path, *, proof_mode: str = "fixture", execution_status: str = "passed") -> Path:
+def fixture_run_result(
+    root: Path,
+    *,
+    proof_mode: str = "fixture",
+    execution_status: str = "passed",
+    status_only: bool = False,
+) -> Path:
+    payload = {
+        "apiVersion": "runtime-validation-runner-v3/v1",
+        "kind": "RunResult",
+        "runId": "run-fixture",
+        "scenarioId": "scenario.login",
+        "proofMode": proof_mode,
+        "releaseReady": False,
+    }
+    if status_only:
+        payload["status"] = execution_status
+    else:
+        payload["executionStatus"] = execution_status
     return write_json(
         root / "run-result" / "result.json",
-        {
-            "apiVersion": "runtime-validation-runner-v3/v1",
-            "kind": "RunResult",
-            "runId": "run-fixture",
-            "scenarioId": "scenario.login",
-            "proofMode": proof_mode,
-            "executionStatus": execution_status,
-            "releaseReady": False,
-        },
+        payload,
     ).parent
 
 
@@ -275,6 +285,26 @@ def test_fixture_reviewed_scenario_passes_fixture_ci(tmp_path: Path) -> None:
 def test_fixture_latest_run_result_passes_fixture_ci(tmp_path: Path) -> None:
     root, scenario, locators, runtime, fixture, output_dir = arrange_root(tmp_path)
     run_dir = fixture_run_result(root)
+
+    assert run_release_gate(
+        root,
+        scenario,
+        locators,
+        runtime,
+        fixture,
+        output_dir,
+        "--latest-run-dir",
+        str(run_dir.relative_to(root)),
+    ) == 0
+
+    result = read_json(output_dir / "release-gate-result.json")
+    assert result["proofMode"] == "fixture"
+    assert result["runId"] == "run-fixture"
+
+
+def test_fixture_latest_native_run_result_status_passes_fixture_ci(tmp_path: Path) -> None:
+    root, scenario, locators, runtime, fixture, output_dir = arrange_root(tmp_path)
+    run_dir = fixture_run_result(root, status_only=True)
 
     assert run_release_gate(
         root,

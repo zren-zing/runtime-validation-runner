@@ -9,9 +9,12 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from rvr_v3 import runner
+from rvr_v3.diagnostics import DiagnosisError, write_diagnosis
 from rvr_v3.evidence import EvidenceBundle
 from rvr_v3.export import export_drafts
 from rvr_v3.loader import LoadError, load_locators, load_mapping_file, load_runtime_config
+from rvr_v3.release_gate import release_gate
+from rvr_v3.review import promote_review
 from rvr_v3.review import _canonical_digest, _scenario_hash_payload
 from rvr_v3.safety_review import SafetyReviewError, write_safety_review_report
 from rvr_v3.subagent_contracts import (
@@ -80,11 +83,21 @@ def author(
     last_observation: dict[str, Any] | None = None
 
     for iteration in range(1, max_iterations + 1):
-        observation = _runner_observe(
-            automation_root=automation_root,
-            fixture=fixture,
-            output_root=output_root,
-        )
+        try:
+            observation = _runner_observe(
+                automation_root=automation_root,
+                fixture=fixture,
+                output_root=output_root,
+            )
+        except Exception as error:
+            _raise_with_diagnosis(
+                automation_root=automation_root,
+                output_root=output_root,
+                failed_command="observe",
+                error=error,
+                subagent_io=subagent_io,
+                transcript=transcript,
+            )
         last_observation = observation
         if not entries:
             entries.append(observation)
@@ -110,14 +123,24 @@ def author(
                 entries.append(observation)
             continue
         if command == "act":
-            _execute_action(
-                automation_root=automation_root,
-                locators=locators,
-                fixture=fixture,
-                output_root=output_root,
-                entries=entries,
-                options=_mapping(plan.get("requiredOptions")),
-            )
+            try:
+                _execute_action(
+                    automation_root=automation_root,
+                    locators=locators,
+                    fixture=fixture,
+                    output_root=output_root,
+                    entries=entries,
+                    options=_mapping(plan.get("requiredOptions")),
+                )
+            except Exception as error:
+                _raise_with_diagnosis(
+                    automation_root=automation_root,
+                    output_root=output_root,
+                    failed_command="act",
+                    error=error,
+                    subagent_io=subagent_io,
+                    transcript=transcript,
+                )
             last_observation = entries[-1] if entries and entries[-1].get("action") == "observe" else last_observation
             continue
         if command == "export":
@@ -290,22 +313,49 @@ def _complete_author_run(
         artifact_hashes={state_path: state_digest, transcript_path: transcript_digest},
     )
     export_dir = output_root / "generated"
-    export_result = export_drafts(
-        automation_root=automation_root,
-        trace=bundle.trace_path.relative_to(Path(automation_root).resolve()),
-        output_dir=export_dir.relative_to(Path(automation_root).resolve()),
-    )
+    root = Path(automation_root).resolve()
+    try:
+        export_result = export_drafts(
+            automation_root=automation_root,
+            trace=bundle.trace_path.relative_to(root),
+            output_dir=export_dir.relative_to(root),
+        )
+    except Exception as error:
+        _raise_with_diagnosis(
+            automation_root=automation_root,
+            output_root=output_root,
+            failed_command="export",
+            error=error,
+            subagent_io=subagent_io,
+            transcript=transcript,
+            evidence_paths=[bundle.trace_path],
+        )
     review_dir = output_root / "review"
-    safety_result = _write_author_safety_review(
-        automation_root=automation_root,
-        review_dir=review_dir,
-        export_result=export_result,
-        trace_path=bundle.trace_path,
-        goal=goal,
-        runtime_config=runtime_config,
-        transcript=transcript,
-        subagent_io=subagent_io,
-    )
+    try:
+        safety_result = _write_author_safety_review(
+            automation_root=automation_root,
+            review_dir=review_dir,
+            export_result=export_result,
+            trace_path=bundle.trace_path,
+            goal=goal,
+            runtime_config=runtime_config,
+            transcript=transcript,
+            subagent_io=subagent_io,
+        )
+    except Exception as error:
+        _raise_with_diagnosis(
+            automation_root=automation_root,
+            output_root=output_root,
+            failed_command="safety-review",
+            error=error,
+            subagent_io=subagent_io,
+            transcript=transcript,
+            evidence_paths=[
+                review_dir / "safety-review-failure.json",
+                review_dir / "safety-review-report.json",
+            ],
+            safe_to_rerun=False,
+        )
     try:
         proof_result = prove_locators(
             automation_root=automation_root,
@@ -316,10 +366,96 @@ def _complete_author_run(
         )
     except (LoadError, UniquenessProofError) as error:
         failure_path = _write_uniqueness_failure(review_dir, error)
-        raise WorkflowError(
-            f"prove-locators failed: {error}; failure artifact: {failure_path}",
-            status=getattr(error, "status", 1),
-        ) from error
+        _raise_with_diagnosis(
+            automation_root=automation_root,
+            output_root=output_root,
+            failed_command="prove-locators",
+            error=WorkflowError(
+                f"prove-locators failed: {error}; failure artifact: {failure_path}",
+                status=getattr(error, "status", 1),
+            ),
+            subagent_io=subagent_io,
+            transcript=transcript,
+            evidence_paths=[failure_path],
+        )
+    reviewed_dir = output_root / "reviewed"
+    reviewed_scenario_path = reviewed_dir / "reviewed-scenario.yaml"
+    reviewed_locator_path = reviewed_dir / "reviewed-locators.yaml"
+    _copy_artifact(Path(str(export_result["scenarioPath"])), reviewed_scenario_path)
+    _copy_artifact(Path(str(export_result["locatorPath"])), reviewed_locator_path)
+    try:
+        review_result = promote_review(
+            automation_root=automation_root,
+            scenario=reviewed_scenario_path.relative_to(root),
+            locators=reviewed_locator_path.relative_to(root),
+            safety_report=Path(str(safety_result["reportPath"])).relative_to(root),
+            trace=bundle.trace_path.relative_to(root),
+            uniqueness_proof=Path(str(proof_result["proofPath"])).relative_to(root),
+        )
+    except Exception as error:
+        _raise_with_diagnosis(
+            automation_root=automation_root,
+            output_root=output_root,
+            failed_command="review",
+            error=error,
+            subagent_io=subagent_io,
+            transcript=transcript,
+            evidence_paths=[
+                Path(str(safety_result["reportPath"])),
+                Path(str(proof_result["proofPath"])),
+                bundle.trace_path,
+            ],
+            safe_to_rerun=False if getattr(error, "status", 1) == 2 else True,
+        )
+    run_dir = output_root / "reviewed-run"
+    try:
+        run_result = runner.run(
+            automation_root=automation_root,
+            scenario=reviewed_scenario_path.relative_to(root),
+            locators=reviewed_locator_path.relative_to(root),
+            runtime_config=runtime_config,
+            fixture=fixture,
+            output_dir=run_dir.relative_to(root),
+            proof_mode="fixture",
+        )
+    except Exception as error:
+        _raise_with_diagnosis(
+            automation_root=automation_root,
+            output_root=output_root,
+            failed_command="run",
+            error=error,
+            subagent_io=subagent_io,
+            transcript=transcript,
+            evidence_paths=[reviewed_scenario_path, reviewed_locator_path],
+        )
+    reviewed_run_result_path = run_dir / "result.json"
+    _copy_run_result(Path(str(run_result["resultPath"])), reviewed_run_result_path)
+    release_dir = output_root / "release"
+    try:
+        release_result = release_gate(
+            automation_root=automation_root,
+            scenario=reviewed_scenario_path.relative_to(root),
+            locators=reviewed_locator_path.relative_to(root),
+            runtime_config=runtime_config,
+            fixture=fixture,
+            output_dir=release_dir.relative_to(root),
+            latest_run_dir=run_dir.relative_to(root),
+            require_live=False,
+        )
+    except Exception as error:
+        _raise_with_diagnosis(
+            automation_root=automation_root,
+            output_root=output_root,
+            failed_command="release-gate",
+            error=error,
+            subagent_io=subagent_io,
+            transcript=transcript,
+            evidence_paths=[
+                reviewed_run_result_path,
+                release_dir / "release-gate-result.json",
+            ],
+            safe_to_rerun=False if getattr(error, "status", 1) == 2 else True,
+        )
     return {
         "status": "passed",
         "runId": bundle.run_id,
@@ -328,6 +464,12 @@ def _complete_author_run(
         **export_result,
         "safetyReportPath": safety_result["reportPath"],
         **proof_result,
+        "reviewedScenarioPath": str(reviewed_scenario_path),
+        "reviewedLocatorPath": str(reviewed_locator_path),
+        "reviewResult": review_result,
+        "reviewedRunResultPath": str(reviewed_run_result_path),
+        "releaseGateResultPath": str(release_dir / "release-gate-result.json"),
+        "releaseGateStatus": release_result.get("executionStatus", ""),
     }
 
 
@@ -447,6 +589,79 @@ def _write_uniqueness_failure(output_dir: Path, error: Exception) -> Path:
     temp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     temp.replace(path)
     return path
+
+
+def _copy_artifact(source: Path, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temp = destination.with_name(f".{destination.name}.tmp")
+    temp.write_bytes(source.read_bytes())
+    temp.replace(destination)
+
+
+def _copy_run_result(source: Path, destination: Path) -> None:
+    payload = load_mapping_file(source, _display_path(source))
+    if "executionStatus" not in payload and isinstance(payload.get("status"), str):
+        payload = {**payload, "executionStatus": payload["status"]}
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temp = destination.with_name(f".{destination.name}.tmp")
+    temp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    temp.replace(destination)
+
+
+def _raise_with_diagnosis(
+    *,
+    automation_root: str | Path,
+    output_root: Path,
+    failed_command: str,
+    error: Exception,
+    subagent_io: SubAgentIO,
+    transcript: list[dict[str, object]],
+    evidence_paths: list[Path] | None = None,
+    safe_to_rerun: bool = True,
+) -> None:
+    root = Path(automation_root).resolve()
+    evidence = [
+        _display_path(path, root)
+        for path in (evidence_paths or [])
+        if path.exists()
+    ]
+    failure_context: dict[str, object] = {
+        "apiVersion": "runtime-validation-runner-v3/v1",
+        "kind": "FailureContext",
+        "failedCommand": failed_command,
+        "error": _safe_error_message(error, root),
+        "evidencePaths": evidence,
+        "safeToRerun": safe_to_rerun,
+    }
+    prompt = {
+        "failureContext": failure_context,
+        "allowedRecommendedCommands": ["validate", "observe", "run"],
+        "forbiddenRecommendedCommands": ["act"],
+        "outputDir": str(output_root / "diagnostics"),
+    }
+
+    try:
+        response = _request_subagent(subagent_io, "failure-diagnoser", prompt, transcript)
+        diagnosis = write_diagnosis(
+            automation_root=automation_root,
+            failure_context=_sanitize(failure_context),
+            subagent_report=response,
+            output_dir=(output_root / "diagnostics").relative_to(root),
+        )
+    except (ContractError, DiagnosisError, LoadError, WorkflowError) as diagnosis_error:
+        raise WorkflowError(
+            f"{failed_command} failed: {_safe_error_message(error, root)}; "
+            f"failure diagnosis failed: {diagnosis_error}",
+            status=getattr(error, "status", 1),
+        ) from error
+
+    message = (
+        f"{failed_command} failed: {_safe_error_message(error, root)}; "
+        f"diagnosis artifact: {diagnosis['diagnosisPath']}"
+    )
+    if isinstance(diagnosis.get("recommendedCommand"), str):
+        message = f"{message}; recommended command: {diagnosis['recommendedCommand']}"
+    raise WorkflowError(message, status=getattr(error, "status", 1)) from error
 
 
 def _runner_observe(

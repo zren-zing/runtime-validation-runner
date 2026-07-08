@@ -3,7 +3,8 @@
 ## Purpose
 
 Analyze failed v3 runs using sanitized runner artifacts and classify the most
-likely failure source. The SubAgent recommends remediation; the main skill or
+likely failure source. The SubAgent returns bounded JSON; `rvr-v3 diagnose`
+validates that JSON and writes `failure-diagnosis.json`. The main skill or
 operator applies fixes and reruns `rvr-v3`.
 
 SubAgent must not bypass `rvr-v3` runner gates.
@@ -12,7 +13,10 @@ SubAgent must not bypass `rvr-v3` runner gates.
 
 Dispatch `failure-diagnoser` when:
 
-- `rvr-v3 run`, `explore`, `act`, `review`, or `release-gate` fails.
+- `rvr-v3 observe`, `act`, `export`, `safety-review`, `prove-locators`,
+  `review`, `run`, or `release-gate` fails.
+- The `author` workflow stops at a failed observe, act, export, safety review,
+  uniqueness proof, review, run, or release gate.
 - A bridge target is missing, ambiguous, hidden, disabled, stale, or on the
   wrong page.
 - A postcondition fails after an action.
@@ -52,6 +56,7 @@ The SubAgent may:
 The SubAgent must not:
 
 - Retry mutating actions itself.
+- Recommend `act` as `recommendedCommand`.
 - Call the Qt bridge directly.
 - Edit reviewed scenarios silently.
 - Write or edit `review.state: reviewed`.
@@ -91,6 +96,10 @@ Allowed `category` values are `product-behavior`, `locator-drift`,
 
 Optional `recommendedCommand` values for `diagnosed` are `validate`,
 `observe`, and `run`. Do not recommend `act` from failure diagnosis.
+
+`rvr-v3 diagnose` writes the diagnosis artifact and must never execute
+`recommendedCommand`. Treat the command as a safe next suggestion for the
+operator, not as authorization to run it automatically.
 
 ## Stop Conditions
 

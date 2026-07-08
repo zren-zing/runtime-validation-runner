@@ -17,6 +17,7 @@ COMMANDS = (
     "export",
     "prove-locators",
     "safety-review",
+    "diagnose",
     "review",
     "release-gate",
 )
@@ -61,6 +62,8 @@ def _help_for_command(command: str) -> str:
         return "Generate fixture locator uniqueness proof for scenario targets."
     if command == "safety-review":
         return "Validate and write a hash-bound safety-reviewer report artifact."
+    if command == "diagnose":
+        return "Validate and write a failure-diagnoser report artifact."
     if command == "review":
         return "Promote generated scenario and locator artifacts after structured review gates."
     if command == "release-gate":
@@ -87,6 +90,8 @@ def _handler_for_command(command: str):
         return handle_prove_locators
     if command == "safety-review":
         return handle_safety_review
+    if command == "diagnose":
+        return handle_diagnose
     if command == "review":
         return handle_review
     if command == "release-gate":
@@ -113,6 +118,8 @@ def add_options_for_command(parser: argparse.ArgumentParser, command: str) -> No
         add_prove_locators_options(parser)
     elif command == "safety-review":
         add_safety_review_options(parser)
+    elif command == "diagnose":
+        add_diagnose_options(parser)
     elif command == "review":
         add_review_options(parser)
     elif command == "release-gate":
@@ -204,6 +211,14 @@ def add_safety_review_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--scenario")
     parser.add_argument("--locators")
     parser.add_argument("--trace")
+    parser.add_argument("--subagent-report")
+    parser.add_argument("--output-dir")
+    add_json_option(parser)
+
+
+def add_diagnose_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--automation-root")
+    parser.add_argument("--failure-context")
     parser.add_argument("--subagent-report")
     parser.add_argument("--output-dir")
     add_json_option(parser)
@@ -578,6 +593,51 @@ def handle_safety_review(args: argparse.Namespace) -> int:
         return _print_command_error(args, str(error), status=1)
 
     return _print_command_success(args, "safety-review", result)
+
+
+def handle_diagnose(args: argparse.Namespace) -> int:
+    from rvr_v3.diagnostics import DiagnosisError, write_diagnosis
+    from rvr_v3.loader import LoadError
+    from rvr_v3.subagent_contracts import ContractError
+
+    missing = [
+        name
+        for name in ("automation_root", "failure_context", "subagent_report", "output_dir")
+        if not getattr(args, name)
+    ]
+    if missing:
+        return _print_command_error(
+            args,
+            f"Missing required option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}",
+            status=2,
+        )
+
+    try:
+        context_path = _resolve_cli_path(args.automation_root, args.failure_context)
+        report_path = _resolve_cli_path(args.automation_root, args.subagent_report)
+        for original, resolved in ((args.failure_context, context_path), (args.subagent_report, report_path)):
+            if not resolved.is_file():
+                return _print_command_error(args, f"File not found: {Path(original).as_posix()}", status=1)
+    except LoadError as error:
+        return _print_command_error(args, str(error), status=2)
+
+    try:
+        failure_context = _load_json_mapping(context_path, args.failure_context)
+        report = _load_json_mapping(report_path, args.subagent_report)
+        result = write_diagnosis(
+            automation_root=args.automation_root,
+            failure_context=failure_context,
+            subagent_report=report,
+            output_dir=args.output_dir,
+        )
+    except (ContractError, DiagnosisError) as error:
+        return _print_command_error(args, str(error), status=getattr(error, "status", 2))
+    except LoadError as error:
+        return _print_command_error(args, str(error), status=1)
+    except Exception as error:
+        return _print_command_error(args, str(error), status=1)
+
+    return _print_command_success(args, "diagnose", result)
 
 
 def handle_review(args: argparse.Namespace) -> int:

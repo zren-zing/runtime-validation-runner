@@ -70,7 +70,7 @@ def release_gate(
                 )
                 failed_result_written = True
                 raise ReleaseGateError("release-gate requires live proof with passed executionStatus", status=2)
-            if _execution_status(run_result) != "passed":
+            if _fixture_execution_status(run_result) != "passed":
                 _write_failed_gate_result(
                     automation_root,
                     output_dir,
@@ -204,6 +204,10 @@ def _validate_live_record(record: dict[str, Any], *, scenario_hash: str, locator
 
 def _execution_status(record: dict[str, Any]) -> str:
     return str(record.get("executionStatus", ""))
+
+
+def _fixture_execution_status(record: dict[str, Any]) -> str:
+    return str(record.get("executionStatus", record.get("status", "")))
 
 
 def _write_gate_result(automation_root: str | Path, output_dir: str | Path, result: dict[str, Any]) -> None:

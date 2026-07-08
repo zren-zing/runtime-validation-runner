@@ -1651,7 +1651,7 @@ Implementation note:
 - Modify: `references/subagents/failure-diagnoser.md`
 - Modify: `SKILL.md`
 
-- [ ] **Step 1: Add failing diagnostics tests**
+- [x] **Step 1: Add failing diagnostics tests**
 
 Required tests:
 
@@ -1663,7 +1663,7 @@ test_author_writes_diagnosis_when_act_fails
 test_author_writes_diagnosis_when_review_gate_fails
 ```
 
-- [ ] **Step 2: Implement diagnosis writer**
+- [x] **Step 2: Implement diagnosis writer**
 
 Create:
 
@@ -1688,7 +1688,7 @@ never execute recommendedCommand in this function
 never allow recommendedCommand act
 ```
 
-- [ ] **Step 3: Add CLI entry**
+- [x] **Step 3: Add CLI entry**
 
 Add:
 
@@ -1701,7 +1701,7 @@ rvr-v3 diagnose \
   [--json]
 ```
 
-- [ ] **Step 4: Integrate with author workflow**
+- [x] **Step 4: Integrate with author workflow**
 
 When observe, act, export, safety review, uniqueness proof, review, run, or
 release gate fails, `author` must collect sanitized failure context, request
@@ -1709,7 +1709,7 @@ release gate fails, `author` must collect sanitized failure context, request
 stop. It may surface a recommended safe command but must not auto-run mutating
 actions from diagnosis.
 
-- [ ] **Step 5: Verify**
+- [x] **Step 5: Verify**
 
 Run:
 
@@ -1722,6 +1722,23 @@ python -m pytest tests -q
 
 Expected: failed workflows produce bounded diagnosis artifacts and never let
 diagnosis trigger `act`.
+
+Implementation note:
+
+- Added `diagnose` artifact writing and CLI support for validated
+  `failure-diagnoser` output.
+- Author now diagnoses failed observe, act, export, safety review, uniqueness
+  proof, review, run, and release-gate stages, then stops without executing
+  diagnosis recommendations.
+- Diagnosis context is schema-validated, sanitized, bounded to automation-root
+  paths, and rejects mutating `recommendedCommand: act`.
+- Author consumes the reviewed run result through `release-gate --latest-run-dir`
+  to avoid duplicate fixture execution; fixture latest-run results accept native
+  `status` while live success records still require explicit `executionStatus`.
+- Verified with spec review, quality review fixes,
+  `python -m pytest tests -q`,
+  `python C:/Users/HP/.codex/skills/.system/skill-creator/scripts/quick_validate.py runtime-validation-runner-v3`,
+  and `git diff --check`.
 
 ## Task 20: End-To-End Generated Artifact Authoring
 
