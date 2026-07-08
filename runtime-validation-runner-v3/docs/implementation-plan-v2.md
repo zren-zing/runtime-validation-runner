@@ -1028,7 +1028,7 @@ Final verification passed with 7 Task 12 tests and 238 full v3 tests.
 - Modify: `README.md`
 - Modify: `docs/implementation-plan-v2.md`
 
-- [ ] **Step 1: Add README implementation status**
+- [x] **Step 1: Add README implementation status**
 
 README must point to V2:
 
@@ -1037,7 +1037,7 @@ Implementation should follow docs/implementation-plan-v2.md.
 The older implementation-plan.md is retained as a superseded draft.
 ```
 
-- [ ] **Step 2: Run full v3 tests**
+- [x] **Step 2: Run full v3 tests**
 
 Run:
 
@@ -1049,19 +1049,19 @@ python -m pytest tests -q
 
 Expected: all v3 tests pass.
 
-- [ ] **Step 3: Run CLI smoke checks**
+- [x] **Step 3: Run CLI smoke checks**
 
 Run:
 
 ```powershell
 cd runtime-validation-runner-v3
 rvr-v3 validate --automation-root templates --scenario scenario.yaml --locators locators.yaml --runtime-config runtime.example.yaml
-rvr-v3 observe --automation-root templates --fixture bridge-fixture.json --json
+rvr-v3 observe --automation-root templates --fixture bridge-fixture.json --output-dir build/rvr-v3 --json
 ```
 
 Expected: both commands exit 0.
 
-- [ ] **Step 4: Verify old surfaces are untouched**
+- [x] **Step 4: Verify old surfaces are untouched**
 
 Run:
 
@@ -1072,7 +1072,7 @@ if ($LASTEXITCODE -ne 0) { throw "Unexpected diff in old surfaces" }
 
 Expected: command completes without throwing.
 
-- [ ] **Step 5: Run whitespace check**
+- [x] **Step 5: Run whitespace check**
 
 Run:
 
@@ -1081,6 +1081,16 @@ git diff --check
 ```
 
 Expected: exits 0.
+
+Task 13 implementation note: completed final documentation sync and
+verification. README now points implementation work to
+`docs/implementation-plan-v2.md` and identifies the older plan as a superseded
+draft. Verification installed editable test dependencies, passed 238 tests with
+`python -m pytest tests -q`, passed CLI smoke for `validate`, and passed CLI
+smoke for `observe` using the implemented evidence-writing contract with
+`--output-dir build/rvr-v3`. The original V2 smoke command omitted
+`--output-dir`; the command above was corrected to match the Task 6 CLI
+contract. Old surfaces diff check and `git diff --check` both exited 0.
 
 ## Self-Review
 

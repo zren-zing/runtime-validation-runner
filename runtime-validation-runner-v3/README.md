@@ -69,6 +69,12 @@ Qt/QML desktop application
 Starter templates live under `templates/`. Copy them into a consuming
 application's `runtime-validation/` directory before editing or reviewing them.
 
+## Implementation Status
+
+Implementation should follow [docs/implementation-plan-v2.md](./docs/implementation-plan-v2.md).
+The older [docs/implementation-plan.md](./docs/implementation-plan.md) is
+retained as a superseded draft.
+
 ## Scope
 
 In scope:
