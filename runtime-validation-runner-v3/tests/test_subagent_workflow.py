@@ -140,7 +140,7 @@ def run_author(
         runtime_config=runtime.relative_to(root),
         fixture=fixture.relative_to(root),
         output_dir=output_dir.relative_to(root),
-        subagent_io=InMemorySubAgentIO(responses),
+        subagent_io=AutoSafetySubAgentIO(responses),
         max_iterations=max_iterations,
     )
 
@@ -162,7 +162,7 @@ def run_author_with_goal(
         runtime_config=runtime.relative_to(root),
         fixture=fixture.relative_to(root),
         output_dir=output_dir.relative_to(root),
-        subagent_io=InMemorySubAgentIO(responses),
+        subagent_io=AutoSafetySubAgentIO(responses),
     )
 
 
@@ -172,9 +172,37 @@ def latest_run(output_dir: Path) -> Path:
     return runs[-1]
 
 
+class AutoSafetySubAgentIO(InMemorySubAgentIO):
+    def request(self, role: str, prompt: dict[str, object]) -> dict[str, object]:
+        if role != "safety-reviewer":
+            return super().request(role, prompt)
+        self.requests.append({"role": role, "prompt": prompt})
+        return safety_report_for(
+            Path(str(prompt["scenarioPath"])),
+            Path(str(prompt["locatorPath"])),
+            Path(str(prompt["tracePath"])),
+        )
+
+
+def safety_report_for(scenario: Path, locators: Path, trace: Path) -> dict[str, Any]:
+    scenario_doc = yaml.safe_load(scenario.read_text(encoding="utf-8"))
+    locator_doc = yaml.safe_load(locators.read_text(encoding="utf-8"))
+    return {
+        "apiVersion": "runtime-validation-runner-v3/v1",
+        "kind": "SafetyReviewReport",
+        "status": "passed",
+        "reviewer": "safety-reviewer",
+        "traceHash": file_hash(trace),
+        "scenarioHash": _canonical_digest(_scenario_hash_payload(scenario_doc)),
+        "locatorHash": _canonical_digest(locator_doc),
+        "blockingFindings": [],
+        "nonBlockingFindings": [],
+    }
+
+
 def test_author_observes_before_requesting_subagent_action(tmp_path: Path) -> None:
     root, locators, runtime, fixture, output_dir = arrange_root(tmp_path)
-    subagent = InMemorySubAgentIO([next_focus_payload(), complete_payload()])
+    subagent = AutoSafetySubAgentIO([next_focus_payload(), complete_payload()])
 
     author(
         automation_root=root,
@@ -278,7 +306,7 @@ def test_author_exports_when_subagent_reports_complete_with_trace(tmp_path: Path
         runtime_config=runtime.relative_to(root),
         fixture=fixture.relative_to(root),
         output_dir=output_dir.relative_to(root),
-        subagent_io=InMemorySubAgentIO([next_focus_payload(), complete_payload()]),
+        subagent_io=AutoSafetySubAgentIO([next_focus_payload(), complete_payload()]),
         max_iterations=8,
     )
 
@@ -522,7 +550,24 @@ def test_author_cli_uses_jsonl_subagent_script(tmp_path: Path, capsys: pytest.Ca
     root, locators, runtime, fixture, output_dir = arrange_root(tmp_path)
     script = root / "subagent.jsonl"
     script.write_text(
-        "\n".join(json.dumps(payload, sort_keys=True) for payload in [next_focus_payload(), complete_payload()])
+        "\n".join(
+            json.dumps(payload, sort_keys=True)
+            for payload in [
+                next_focus_payload(),
+                complete_payload(),
+                {
+                    "apiVersion": "runtime-validation-runner-v3/v1",
+                    "kind": "SafetyReviewReport",
+                    "status": "passed",
+                    "reviewer": "safety-reviewer",
+                    "traceHash": "__RVR_V3_TRACE_HASH__",
+                    "scenarioHash": "__RVR_V3_SCENARIO_HASH__",
+                    "locatorHash": "__RVR_V3_LOCATOR_HASH__",
+                    "blockingFindings": [],
+                    "nonBlockingFindings": [],
+                },
+            ]
+        )
         + "\n",
         encoding="utf-8",
     )

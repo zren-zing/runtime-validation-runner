@@ -16,6 +16,7 @@ COMMANDS = (
     "run",
     "export",
     "prove-locators",
+    "safety-review",
     "review",
     "release-gate",
 )
@@ -58,6 +59,8 @@ def _help_for_command(command: str) -> str:
         return "Export generated scenario and locator drafts from a trace."
     if command == "prove-locators":
         return "Generate fixture locator uniqueness proof for scenario targets."
+    if command == "safety-review":
+        return "Validate and write a hash-bound safety-reviewer report artifact."
     if command == "review":
         return "Promote generated scenario and locator artifacts after structured review gates."
     if command == "release-gate":
@@ -82,6 +85,8 @@ def _handler_for_command(command: str):
         return handle_export
     if command == "prove-locators":
         return handle_prove_locators
+    if command == "safety-review":
+        return handle_safety_review
     if command == "review":
         return handle_review
     if command == "release-gate":
@@ -106,6 +111,8 @@ def add_options_for_command(parser: argparse.ArgumentParser, command: str) -> No
         add_export_options(parser)
     elif command == "prove-locators":
         add_prove_locators_options(parser)
+    elif command == "safety-review":
+        add_safety_review_options(parser)
     elif command == "review":
         add_review_options(parser)
     elif command == "release-gate":
@@ -188,6 +195,16 @@ def add_prove_locators_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--scenario")
     parser.add_argument("--locators")
     parser.add_argument("--fixture")
+    parser.add_argument("--output-dir")
+    add_json_option(parser)
+
+
+def add_safety_review_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--automation-root")
+    parser.add_argument("--scenario")
+    parser.add_argument("--locators")
+    parser.add_argument("--trace")
+    parser.add_argument("--subagent-report")
     parser.add_argument("--output-dir")
     add_json_option(parser)
 
@@ -521,6 +538,48 @@ def handle_prove_locators(args: argparse.Namespace) -> int:
     return _print_command_success(args, "prove-locators", result)
 
 
+def handle_safety_review(args: argparse.Namespace) -> int:
+    from rvr_v3.loader import LoadError
+    from rvr_v3.safety_review import SafetyReviewError, write_safety_review_report
+    from rvr_v3.subagent_contracts import ContractError
+
+    missing = [
+        name
+        for name in ("automation_root", "scenario", "locators", "trace", "subagent_report", "output_dir")
+        if not getattr(args, name)
+    ]
+    if missing:
+        return _print_command_error(
+            args,
+            f"Missing required option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}",
+            status=2,
+        )
+
+    try:
+        report_path = _resolve_cli_path(args.automation_root, args.subagent_report)
+    except LoadError as error:
+        return _print_command_error(args, str(error), status=2)
+
+    try:
+        report = _load_json_mapping(report_path, args.subagent_report)
+        result = write_safety_review_report(
+            automation_root=args.automation_root,
+            scenario=args.scenario,
+            locators=args.locators,
+            trace=args.trace,
+            subagent_report=report,
+            output_dir=args.output_dir,
+        )
+    except (ContractError, SafetyReviewError) as error:
+        return _print_command_error(args, str(error), status=getattr(error, "status", 2))
+    except LoadError as error:
+        return _print_command_error(args, str(error), status=1)
+    except Exception as error:
+        return _print_command_error(args, str(error), status=1)
+
+    return _print_command_success(args, "safety-review", result)
+
+
 def handle_review(args: argparse.Namespace) -> int:
     from rvr_v3.loader import LoadError
     from rvr_v3.review import ReviewError, promote_review
@@ -623,6 +682,12 @@ def _resolve_cli_path(automation_root: str | Path, path: str | Path) -> Path:
     if not target.is_relative_to(root):
         raise LoadError(f"Path escapes automation root: {requested.as_posix()}")
     return target
+
+
+def _load_json_mapping(path: Path, display_path: str | Path) -> dict[str, object]:
+    from rvr_v3.loader import load_mapping_file
+
+    return load_mapping_file(path, display_path)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

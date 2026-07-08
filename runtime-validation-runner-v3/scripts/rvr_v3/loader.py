@@ -66,6 +66,11 @@ def load_runtime_config(automation_root: str | Path, path: str | Path) -> Runtim
     return _load_model(automation_root, path, RuntimeConfig)
 
 
+def load_mapping_file(path: str | Path, display_path: str | Path | None = None) -> dict[str, Any]:
+    target = Path(path)
+    return _load_document(target, _display_path(Path(display_path)) if display_path is not None else _display_path(target))
+
+
 def _load_model(automation_root: str | Path, path: str | Path, model_type: type[ModelT]) -> ModelT:
     requested = Path(path)
     target = _resolve_inside_root(automation_root, requested)

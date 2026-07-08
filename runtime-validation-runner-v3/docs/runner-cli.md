@@ -14,7 +14,7 @@ scenarios, and export reviewed artifacts.
 
 ## Command Set
 
-The first CLI has ten commands:
+The first CLI has eleven commands:
 
 <!-- COMMANDS:START -->
 ```text
@@ -26,6 +26,7 @@ explore
 run
 export
 prove-locators
+safety-review
 review
 release-gate
 ```
@@ -81,9 +82,13 @@ Responsibilities:
 - Send only sanitized observations and trace summaries to `scenario-explorer`.
 - Validate every SubAgent JSON object with the contract layer.
 - Execute `act`, `observe`, and `export` command plans through runner/export gates.
-- After export, run `prove-locators` against the generated scenario and locator
-  drafts with the same fixture.
+- After export, request `safety-reviewer`, write a hash-bound
+  `safety-review-report.json`, then run `prove-locators` against the generated
+  scenario and locator drafts with the same fixture only when safety status is
+  `passed`.
 - Return `proofPath` for the generated fixture uniqueness proof.
+- If safety review fails, stop and write a diagnosis-ready safety failure
+  artifact instead of continuing to uniqueness proof or review.
 - If proof generation fails, stop and write a diagnosis-ready uniqueness
   failure artifact instead of continuing toward review or run.
 - Stop without generated artifacts on blocked or malformed SubAgent output.
@@ -96,7 +101,10 @@ rvr-v3 author --automation-root <root> --goal "<natural language goal>" --locato
 ```
 
 `--subagent-script` is a deterministic JSONL adapter for tests and fixture CI.
-It does not call a real LLM.
+It does not call a real LLM. For static fixture scripts, the safety reviewer
+entry may use `__RVR_V3_TRACE_HASH__`, `__RVR_V3_SCENARIO_HASH__`, and
+`__RVR_V3_LOCATOR_HASH__` placeholders; the adapter binds them from the current
+exported artifacts in the safety-reviewer request.
 
 ## explore
 
@@ -161,6 +169,26 @@ rvr-v3 prove-locators --automation-root <root> --scenario <scenario-yaml> --loca
 
 Fixture proof is deterministic CI evidence. Live proof is reserved for the
 future live bridge backend.
+
+## safety-review
+
+Validate and write a `safety-reviewer` report artifact before deterministic
+promotion.
+
+Responsibilities:
+
+- Read the SubAgent report JSON from `--subagent-report`.
+- Validate it against the `safety-reviewer` SubAgent contract.
+- Verify `traceHash`, `scenarioHash`, and `locatorHash` against the current
+  trace, generated scenario, and generated locators.
+- Write `safety-review-report.json` to the requested output directory.
+- Preserve failed reports as artifacts while leaving review promotion blocked.
+
+Command shape:
+
+```text
+rvr-v3 safety-review --automation-root <root> --scenario <generated-scenario-yaml> --locators <generated-locators-yaml> --trace <trace-json> --subagent-report <safety-report-json> --output-dir <output-dir> [--json]
+```
 
 ## review
 

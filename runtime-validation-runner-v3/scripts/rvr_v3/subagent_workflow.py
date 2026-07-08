@@ -11,7 +11,9 @@ from typing import Any, Protocol
 from rvr_v3 import runner
 from rvr_v3.evidence import EvidenceBundle
 from rvr_v3.export import export_drafts
-from rvr_v3.loader import LoadError, load_locators, load_runtime_config
+from rvr_v3.loader import LoadError, load_locators, load_mapping_file, load_runtime_config
+from rvr_v3.review import _canonical_digest, _scenario_hash_payload
+from rvr_v3.safety_review import SafetyReviewError, write_safety_review_report
 from rvr_v3.subagent_contracts import (
     ContractError,
     command_plan_from_subagent_output,
@@ -49,10 +51,12 @@ class JsonlSubAgentIO:
         self._responses = _load_jsonl(self.path)
 
     def request(self, role: str, prompt: dict[str, object]) -> dict[str, object]:
-        del role, prompt
         if not self._responses:
             raise WorkflowError("SubAgent script exhausted", status=2)
-        return deepcopy(self._responses.pop(0))
+        response = deepcopy(self._responses.pop(0))
+        if role == "safety-reviewer":
+            response = _expand_safety_placeholders(response, prompt)
+        return response
 
 
 def author(
@@ -90,7 +94,7 @@ def author(
             "traceSummary": _trace_summary(entries),
             "iteration": iteration,
         }
-        response = _request_subagent(subagent_io, prompt, transcript)
+        response = _request_subagent(subagent_io, "scenario-explorer", prompt, transcript)
         plan = _validated_plan(response)
 
         if plan.get("status") == "blocked":
@@ -122,9 +126,11 @@ def author(
                 fixture=fixture,
                 output_root=output_root,
                 goal=goal,
+                runtime_config=runtime_config,
                 entries=entries,
                 last_observation=last_observation,
                 transcript=transcript,
+                subagent_io=subagent_io,
             )
         raise WorkflowError(f"Unsupported SubAgent command plan: {command}", status=2)
 
@@ -152,11 +158,12 @@ def _validate_runtime_inputs(
 
 def _request_subagent(
     subagent_io: SubAgentIO,
+    role: str,
     prompt: dict[str, object],
     transcript: list[dict[str, object]],
 ) -> dict[str, object]:
     try:
-        response = subagent_io.request("scenario-explorer", _sanitize(prompt))
+        response = subagent_io.request(role, _sanitize(prompt))
     except WorkflowError:
         raise
     except Exception as error:
@@ -164,7 +171,7 @@ def _request_subagent(
 
     transcript.append(
         {
-            "role": "scenario-explorer",
+            "role": role,
             "prompt": _sanitize(prompt),
             "response": _sanitize(response),
         }
@@ -251,9 +258,11 @@ def _complete_author_run(
     fixture: str | Path,
     output_root: Path,
     goal: str,
+    runtime_config: str | Path,
     entries: list[dict[str, Any]],
     last_observation: dict[str, Any] | None,
     transcript: list[dict[str, object]],
+    subagent_io: SubAgentIO,
 ) -> dict[str, object]:
     bundle = EvidenceBundle.create(output_root, run_id=f"run-{uuid.uuid4().hex}")
     state = _mapping(last_observation.get("state")) if isinstance(last_observation, dict) else {}
@@ -287,6 +296,16 @@ def _complete_author_run(
         output_dir=export_dir.relative_to(Path(automation_root).resolve()),
     )
     review_dir = output_root / "review"
+    safety_result = _write_author_safety_review(
+        automation_root=automation_root,
+        review_dir=review_dir,
+        export_result=export_result,
+        trace_path=bundle.trace_path,
+        goal=goal,
+        runtime_config=runtime_config,
+        transcript=transcript,
+        subagent_io=subagent_io,
+    )
     try:
         proof_result = prove_locators(
             automation_root=automation_root,
@@ -307,8 +326,107 @@ def _complete_author_run(
         "tracePath": str(bundle.trace_path),
         "transcriptPath": str(transcript_path),
         **export_result,
+        "safetyReportPath": safety_result["reportPath"],
         **proof_result,
     }
+
+
+def _write_author_safety_review(
+    *,
+    automation_root: str | Path,
+    review_dir: Path,
+    export_result: dict[str, Any],
+    trace_path: Path,
+    goal: str,
+    runtime_config: str | Path,
+    transcript: list[dict[str, object]],
+    subagent_io: SubAgentIO,
+) -> dict[str, object]:
+    root = Path(automation_root).resolve()
+    scenario_path = Path(str(export_result["scenarioPath"]))
+    locator_path = Path(str(export_result["locatorPath"]))
+    manifest_path = Path(str(export_result["manifestPath"]))
+    try:
+        prompt = {
+            "goal": goal,
+            "scenarioPath": str(export_result["scenarioPath"]),
+            "locatorPath": str(export_result["locatorPath"]),
+            "tracePath": str(trace_path),
+            "manifestPath": str(export_result["manifestPath"]),
+            "traceHash": str(export_result["traceHash"]),
+            "hashes": {
+                "traceHash": str(export_result["traceHash"]),
+                "scenarioHash": _yaml_hash(scenario_path, scenario=True, automation_root=root),
+                "locatorHash": _yaml_hash(locator_path, scenario=False, automation_root=root),
+            },
+            "scenario": _load_yaml_mapping(scenario_path, automation_root=root),
+            "locators": _load_yaml_mapping(locator_path, automation_root=root),
+            "traceSummary": _safety_trace_summary(trace_path, automation_root=root),
+            "manifest": _load_json_mapping(manifest_path, automation_root=root),
+            "evidence": {
+                "manifestPath": str(manifest_path),
+                "references": _evidence_references_from_manifest(manifest_path, automation_root=root),
+            },
+            "runtimeConfig": _runtime_config_shape(automation_root, runtime_config),
+            "intendedEnvironment": _intended_environment_shape(automation_root, runtime_config, trace_path),
+            "outputDir": str(review_dir),
+        }
+        response = _request_subagent(subagent_io, "safety-reviewer", prompt, transcript)
+        result = write_safety_review_report(
+            automation_root=automation_root,
+            scenario=Path(str(export_result["scenarioPath"])).relative_to(root),
+            locators=Path(str(export_result["locatorPath"])).relative_to(root),
+            trace=trace_path.relative_to(root),
+            subagent_report=response,
+            output_dir=review_dir.relative_to(root),
+        )
+    except (ContractError, LoadError, SafetyReviewError, WorkflowError) as error:
+        failure_path = _write_safety_failure(review_dir, error, automation_root=root)
+        raise WorkflowError(
+            f"safety-review failed: {error}; failure artifact: {failure_path}",
+            status=getattr(error, "status", 2),
+        ) from error
+
+    if result.get("status") != "passed":
+        failure_path = _write_safety_failure(
+            review_dir,
+            WorkflowError("safety-reviewer report has blocking findings", status=2),
+            automation_root=root,
+            report_path=Path(str(result["reportPath"])),
+        )
+        raise WorkflowError(
+            f"safety-reviewer report has blocking findings; failure artifact: {failure_path}",
+            status=2,
+        )
+    return result
+
+
+def _write_safety_failure(
+    output_dir: Path,
+    error: Exception,
+    *,
+    automation_root: Path,
+    report_path: Path | None = None,
+) -> Path:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    stale_proof = output_dir / "uniqueness-proof.json"
+    if stale_proof.exists():
+        stale_proof.unlink()
+    path = output_dir / "safety-review-failure.json"
+    payload: dict[str, object] = {
+        "apiVersion": "runtime-validation-runner-v3/v1",
+        "kind": "SafetyReviewFailure",
+        "status": "failed",
+        "failedCommand": "safety-review",
+        "error": _safe_error_message(error, automation_root),
+        "safeToRerun": True,
+    }
+    if report_path is not None:
+        payload["reportPath"] = _display_path(report_path, automation_root)
+    temp = path.with_name(f".{path.name}.tmp")
+    temp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    temp.replace(path)
+    return path
 
 
 def _write_uniqueness_failure(output_dir: Path, error: Exception) -> Path:
@@ -404,6 +522,120 @@ def _load_jsonl(path: Path) -> list[dict[str, object]]:
     return responses
 
 
+def _load_yaml_mapping(path: Path, *, automation_root: Path | None = None) -> dict[str, Any]:
+    return _load_mapping_artifact(path, automation_root=automation_root)
+
+
+def _load_json_mapping(path: Path, *, automation_root: Path | None = None) -> dict[str, Any]:
+    return _load_mapping_artifact(path, automation_root=automation_root)
+
+
+def _load_mapping_artifact(path: Path, *, automation_root: Path | None = None) -> dict[str, Any]:
+    try:
+        return load_mapping_file(path, _display_path(path, automation_root))
+    except LoadError as error:
+        raise WorkflowError(str(error), status=1) from error
+
+
+def _safety_trace_summary(trace_path: Path, *, automation_root: Path | None = None) -> dict[str, object]:
+    trace = _load_json_mapping(trace_path, automation_root=automation_root)
+    entries = trace.get("entries") if isinstance(trace.get("entries"), list) else []
+    actions = [
+        {key: deepcopy(entry[key]) for key in ("action", "target") if key in entry}
+        for entry in entries
+        if isinstance(entry, dict) and isinstance(entry.get("action"), str)
+    ]
+    return {
+        "status": trace.get("status"),
+        "proofMode": trace.get("proofMode"),
+        "entryCount": len(entries),
+        "actions": actions,
+    }
+
+
+def _evidence_references_from_manifest(
+    manifest_path: Path,
+    *,
+    automation_root: Path | None = None,
+) -> list[dict[str, Any]]:
+    manifest = _load_json_mapping(manifest_path, automation_root=automation_root)
+    references = manifest.get("evidenceReferences")
+    if not isinstance(references, list):
+        return []
+    return [
+        deepcopy(reference)
+        for reference in references
+        if isinstance(reference, dict) and not str(reference.get("path", "")).startswith("restricted/")
+    ]
+
+
+def _runtime_config_shape(automation_root: str | Path, runtime_config: str | Path) -> dict[str, Any]:
+    runtime_doc = load_runtime_config(automation_root, runtime_config).raw
+    shaped = {
+        key: deepcopy(runtime_doc[key])
+        for key in ("apiVersion", "kind", "metadata", "evidence")
+        if key in runtime_doc
+    }
+    secrets = runtime_doc.get("secrets")
+    if isinstance(secrets, dict):
+        shaped["secrets"] = {
+            str(name): {"name": str(name)}
+            for name in sorted(secrets)
+        }
+    return shaped
+
+
+def _intended_environment_shape(
+    automation_root: str | Path,
+    runtime_config: str | Path,
+    trace_path: Path,
+) -> dict[str, Any]:
+    runtime_doc = load_runtime_config(automation_root, runtime_config).raw
+    trace = _load_json_mapping(trace_path, automation_root=Path(automation_root).resolve())
+    evidence = runtime_doc.get("evidence") if isinstance(runtime_doc.get("evidence"), dict) else {}
+    return {
+        "proofMode": trace.get("proofMode"),
+        "runtimeMetadata": deepcopy(runtime_doc.get("metadata", {})),
+        "evidenceMode": evidence.get("mode"),
+    }
+
+
+def _expand_safety_placeholders(
+    response: dict[str, object],
+    prompt: dict[str, object],
+) -> dict[str, object]:
+    expanded = deepcopy(response)
+    replacements = {
+        "__RVR_V3_TRACE_HASH__": _sha256_file_with_prefix(Path(str(prompt.get("tracePath", "")))),
+        "__RVR_V3_SCENARIO_HASH__": _yaml_hash(Path(str(prompt.get("scenarioPath", ""))), scenario=True),
+        "__RVR_V3_LOCATOR_HASH__": _yaml_hash(Path(str(prompt.get("locatorPath", ""))), scenario=False),
+    }
+    for key, value in list(expanded.items()):
+        if isinstance(value, str) and value in replacements:
+            expanded[key] = replacements[value]
+    return expanded
+
+
+def _yaml_hash(path: Path, *, scenario: bool, automation_root: Path | None = None) -> str:
+    payload = _load_mapping_artifact(path, automation_root=automation_root)
+    return _canonical_digest(_scenario_hash_payload(payload) if scenario else payload)
+
+
+def _safe_error_message(error: Exception, automation_root: Path) -> str:
+    message = str(error)
+    root_text = str(automation_root.resolve())
+    return message.replace(root_text, ".")
+
+
+def _display_path(path: Path, automation_root: Path | None = None) -> str:
+    if automation_root is not None:
+        try:
+            return path.resolve().relative_to(automation_root.resolve()).as_posix()
+        except ValueError:
+            pass
+    return path.as_posix()
+
+
 def _sanitize(value: Any, *, field_name: str = "") -> Any:
     if isinstance(value, dict):
         return {
@@ -453,3 +685,7 @@ def _remove_gate_dir(path: Path) -> None:
 
 def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _sha256_file_with_prefix(path: Path) -> str:
+    return f"sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}"

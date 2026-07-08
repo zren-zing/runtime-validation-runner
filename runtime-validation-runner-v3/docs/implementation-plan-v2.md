@@ -1555,7 +1555,7 @@ removing stale proof files when proof generation fails.
 - Modify: `references/subagents/safety-reviewer.md`
 - Modify: `SKILL.md`
 
-- [ ] **Step 1: Add failing safety workflow tests**
+- [x] **Step 1: Add failing safety workflow tests**
 
 Required tests:
 
@@ -1567,7 +1567,7 @@ test_safety_review_failed_report_blocks_review
 test_author_runs_safety_review_after_export
 ```
 
-- [ ] **Step 2: Implement safety report writer**
+- [x] **Step 2: Implement safety report writer**
 
 Create:
 
@@ -1593,7 +1593,7 @@ write safety-review-report.json under output_dir
 return the report path
 ```
 
-- [ ] **Step 3: Add CLI entry**
+- [x] **Step 3: Add CLI entry**
 
 Add:
 
@@ -1608,13 +1608,13 @@ rvr-v3 safety-review \
   [--json]
 ```
 
-- [ ] **Step 4: Integrate with author workflow**
+- [x] **Step 4: Integrate with author workflow**
 
 After export, `author` requests `safety-reviewer`, validates the response,
 writes the safety report artifact, then proceeds to uniqueness proof and review
 only when the report status is `passed`.
 
-- [ ] **Step 5: Verify**
+- [x] **Step 5: Verify**
 
 Run:
 
@@ -1627,6 +1627,19 @@ python -m pytest tests -q
 
 Expected: safety review artifacts are generated, hash-bound, and enforced
 before review.
+
+Implementation note:
+
+- Added `safety-review` artifact writing and CLI support.
+- Integrated author flow so generated exports must pass a hash-bound
+  `safety-reviewer` report before locator uniqueness proof.
+- Safety failure writes `safety-review-failure.json`, removes stale uniqueness
+  proof, and keeps failure paths relative to the automation root.
+- Reused strict mapping loaders so duplicate JSON/YAML keys are rejected in
+  CLI input and author safety prompt construction.
+- Verified with spec review, quality review fixes, `python -m pytest tests -q`,
+  `python C:/Users/HP/.codex/skills/.system/skill-creator/scripts/quick_validate.py runtime-validation-runner-v3`,
+  and `git diff --check`.
 
 ## Task 19: Failure Diagnoser Artifact Workflow
 

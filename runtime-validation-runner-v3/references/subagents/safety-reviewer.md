@@ -4,7 +4,8 @@
 
 Review generated v3 scenarios, locator suggestions, evidence plans, and cleanup
 strategy before deterministic promotion. The SubAgent produces a structured
-safety report; `rvr-v3 review` enforces promotion.
+safety report; `rvr-v3 safety-review` writes the hash-bound artifact and
+`rvr-v3 review` enforces promotion.
 
 SubAgent must not bypass `rvr-v3` runner gates.
 
@@ -18,6 +19,10 @@ Dispatch `safety-reviewer` when:
   assertions.
 - Evidence retention or redaction risk needs a separate review pass.
 
+Dispatch it after export and before `prove-locators`; author workflows must not
+continue to uniqueness proof or review unless the safety report status is
+`passed`.
+
 Do not dispatch it as a substitute for `rvr-v3 validate`, uniqueness proof, or
 `rvr-v3 review`.
 
@@ -29,7 +34,7 @@ Provide:
 - Generated locator YAML.
 - Successful generated trace summary and trace hash.
 - Evidence manifest with sanitized and restricted artifact references.
-- Uniqueness proof summary if already available.
+- Export manifest and evidence references.
 - Runtime config shape with secret names only, not values.
 - The user goal and intended environment.
 
@@ -44,7 +49,7 @@ The SubAgent may:
 - Check semantic risk, secret handling, evidence policy, and cleanup strategy.
 - Verify that generated artifacts remain generated before promotion.
 - Recommend additional evidence, locator review, or cleanup assertions.
-- Produce a `SafetyReviewReport` JSON document for `rvr-v3 review`.
+- Produce a `SafetyReviewReport` JSON document for `rvr-v3 safety-review`.
 
 ## Forbidden Actions
 
@@ -68,6 +73,12 @@ Hash sources must match the runner review gate:
 - `scenarioHash: canonical_digest(scenario_hash_payload(scenario))`
 - `locatorHash: canonical_digest(locators)`
 
+`scenario_hash_payload` is the generated scenario with
+`metadata.review.reviewStamp` removed if present. `locatorHash` is computed from
+the full current locator document. A stale or guessed hash must be treated as a
+blocking safety failure because the runner rejects mismatches before writing or
+promoting artifacts.
+
 ```json
 {
   "apiVersion": "runtime-validation-runner-v3/v1",
@@ -88,11 +99,15 @@ Hash sources must match the runner review gate:
 ```
 
 Set `status` to `failed` when `blockingFindings` is not empty.
+Failed reports are still written by `rvr-v3 safety-review`, but they block
+author continuation to `prove-locators` and block `rvr-v3 review`.
 
 ## Command Plan Mapping
 
 - A `passed` report maps to a `review` command plan that requires scenario,
-  locators, safety report, trace, and uniqueness proof artifacts.
+  locators, safety report, trace, and uniqueness proof artifacts. In author
+  workflow execution, the next deterministic command after a passed safety
+  report is `prove-locators`; `review` still requires the proof artifact.
 - A `failed` report does not map to a runner command.
 
 ## Stop Conditions
@@ -113,8 +128,9 @@ Return a failed report when:
 ```text
 Use the safety-reviewer contract at references/subagents/safety-reviewer.md.
 Review this generated scenario and locator draft for semantic safety before
-rvr-v3 review. Inputs: <scenario YAML>, <locator YAML>, <trace summary>,
-<evidence manifest>, <hashes>. Return only the SafetyReviewReport JSON.
+rvr-v3 safety-review and rvr-v3 review. Inputs: <scenario YAML>,
+<locator YAML>, <trace summary>, <export manifest>, <evidence manifest>,
+<hashes>. Return only the SafetyReviewReport JSON.
 ```
 
 ## Example Output

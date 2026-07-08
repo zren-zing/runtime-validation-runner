@@ -39,6 +39,7 @@ rvr-v3 validate --automation-root <root> --scenario <scenario-yaml> --locators <
 rvr-v3 observe --automation-root <root> --fixture <bridge-fixture.json> --output-dir <output-dir> --json
 rvr-v3 explore --automation-root <root> --goal "<goal>" --locators <locators-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir>
 rvr-v3 export --automation-root <root> --trace <trace-json> --output-dir <output-dir>
+rvr-v3 safety-review --automation-root <root> --scenario <generated-scenario-yaml> --locators <generated-locators-yaml> --trace <trace-json> --subagent-report <safety-report-json> --output-dir <review-output-dir> --json
 rvr-v3 prove-locators --automation-root <root> --scenario <generated-scenario-yaml> --locators <generated-locators-yaml> --fixture <bridge-fixture.json> --output-dir <review-output-dir> --json
 rvr-v3 review --automation-root <root> --scenario <generated-scenario-yaml> --locators <generated-locators-yaml> --safety-report <safety-report-json> --trace <trace-json> --uniqueness-proof <uniqueness-proof-json>
 rvr-v3 run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir>
@@ -49,13 +50,16 @@ rvr-v3 release-gate --automation-root <root> --scenario <reviewed-scenario-yaml>
 Use `validate` before `run`, `review`, or `release-gate`. Use `observe` and
 `act` for single-step diagnosis. Use `author` as the primary natural-language
 SubAgent workflow for generated drafts; in the fixture lane it exports drafts,
-generates `uniqueness-proof.json`, and returns `proofPath`. Use `explore` only
-as deterministic fixture smoke for the legacy one-step planner; use `run` for
-reviewed regression scenarios.
+requests `safety-reviewer`, writes `safety-review-report.json`, then generates
+`uniqueness-proof.json` only when safety status is `passed`, and returns
+`safetyReportPath` plus `proofPath`. Use `explore` only as deterministic
+fixture smoke for the legacy one-step planner; use `run` for reviewed
+regression scenarios.
 
-Manual `prove-locators` is a reference/debug surface for producing a current
-proof before `review`. The review gate rejects stale scenario or locator hashes
-and does not require proof for unused locators.
+Manual `safety-review` and `prove-locators` are reference/debug surfaces for
+producing current artifacts before `review`. The safety report is hash-bound to
+the current trace, scenario, and locators; the review gate rejects stale
+scenario or locator hashes and does not require proof for unused locators.
 
 ## Skill Runtime Adapter
 
@@ -67,9 +71,16 @@ the CLI. Use this handshake:
 3. Pass only the returned JSON object to the runner contract layer.
 4. Let the runner validate JSON and execute the bounded command plan.
 5. Repeat until complete or blocked.
+6. After export, dispatch `safety-reviewer` with the generated scenario,
+   generated locators, trace, manifest, and current hash values.
+7. Pass only the returned `SafetyReviewReport` JSON to `rvr-v3 safety-review`.
 
 The deterministic `--subagent-script` adapter is for fixture tests and CI. The
 skill runtime owns live SubAgent dispatch and must use the same JSON contract.
+In static JSONL fixture scripts, safety reviewer responses may use the
+`__RVR_V3_TRACE_HASH__`, `__RVR_V3_SCENARIO_HASH__`, and
+`__RVR_V3_LOCATOR_HASH__` placeholders; the adapter resolves them from the
+current safety-reviewer prompt.
 
 ## SubAgent Dispatch
 
