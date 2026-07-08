@@ -1,0 +1,89 @@
+---
+name: runtime-validation-runner-v3
+description: Use when authoring, exploring, validating, running, reviewing, or diagnosing Qt/QML runtime validation scenarios through the v3 Testability Bridge; when working with rvr-v3, bridge fixtures, scenario YAML, locator YAML, runtime config, evidence bundles, review gates, release gates, or the scenario-explorer, safety-reviewer, and failure-diagnoser SubAgent contracts.
+---
+
+# Runtime Validation Runner V3
+
+Use this skill as the main entry for Qt/QML runtime validation through the v3
+Testability Bridge. Keep the runner as the automation engine and use SubAgents
+only for bounded reasoning tasks.
+
+## Rules
+
+- Use `rvr-v3` for all bridge observation, action execution, review promotion,
+  and release gating.
+- SubAgents must not call the Qt bridge directly.
+- SubAgents must not write `review.state: reviewed` directly.
+- Only `rvr-v3 review` may promote generated artifacts.
+- Keep the bridge test-build-only, loopback-only, token-protected, and
+  release-build-disabled.
+- Keep consumer artifacts under the consuming application's
+  `runtime-validation/` directory and pass that path as `--automation-root`.
+- Treat generated scenarios, locators, and traces as draft material until the
+  deterministic review gate passes.
+- Use fixture proof for CI and live proof for release readiness.
+- Do not use hidden endpoints, source scanning, unrestricted QML method calls,
+  full-desktop screenshots, physical input, or test-only business shortcuts.
+- Store secrets through `secretRef` values backed by runtime config
+  environment references. Never write secret values to traces, evidence,
+  stdout, or committed files.
+
+## Workflow
+
+Use this default sequence for v3 work:
+
+```powershell
+rvr-v3 validate --automation-root <root> --scenario <scenario-yaml> --locators <locators-yaml> --runtime-config <runtime-config-yaml>
+rvr-v3 observe --automation-root <root> --fixture <bridge-fixture.json> --output-dir <output-dir> --json
+rvr-v3 explore --automation-root <root> --scenario <scenario-yaml> --locators <locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture.json> --plan <plan-json> --output-dir <output-dir>
+rvr-v3 export --automation-root <root> --trace <trace-json> --output-dir <output-dir>
+rvr-v3 review --automation-root <root> --scenario <generated-scenario-yaml> --locators <generated-locators-yaml> --safety-report <safety-report-json> --trace <trace-json> --uniqueness-proof <uniqueness-proof-json>
+rvr-v3 run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture.json> --output-dir <output-dir>
+rvr-v3 release-gate --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --run-result <result-json>
+```
+
+Use `validate` before `run`, `review`, or `release-gate`. Use `observe` and
+`act` for single-step diagnosis. Use `explore` only for authoring generated
+drafts; use `run` for reviewed regression scenarios.
+
+## SubAgent Dispatch
+
+Read the matching contract before dispatching a SubAgent. Pass raw runner
+artifacts and the user goal, not hidden expected answers.
+
+- For natural-language path authoring, read
+  `references/subagents/scenario-explorer.md`.
+- For semantic safety review before promotion, read
+  `references/subagents/safety-reviewer.md`.
+- For failed runs, bridge mismatches, locator drift, or environment failures,
+  read `references/subagents/failure-diagnoser.md`.
+
+SubAgent outputs are advisory inputs. Validate their output structure before
+feeding it into `rvr-v3`. Do not treat SubAgent text as proof of successful
+execution, locator uniqueness, safety approval, or release readiness.
+
+## Resource Navigation
+
+- `docs/bridge-contract.md`: bridge JSON-RPC and safety boundaries.
+- `docs/scenario-contract.md`: scenario, locator, review, and evidence shape.
+- `docs/runner-cli.md`: command responsibilities and common options.
+- `docs/consumer-artifact-layout.md`: consuming project layout.
+- `docs/subagent-roles.md`: background role rationale.
+- `templates/`: starter scenario, locator, runtime config, and bridge fixture.
+- `bridge/`: guarded C++/Qt test-build bridge skeleton.
+
+Load only the resource needed for the current task. For command syntax, prefer
+`docs/runner-cli.md`. For schema questions, prefer `docs/scenario-contract.md`
+and `docs/bridge-contract.md`.
+
+## Verification
+
+For skill packaging changes, run:
+
+```powershell
+python C:/Users/HP/.codex/skills/.system/skill-creator/scripts/quick_validate.py runtime-validation-runner-v3
+cd runtime-validation-runner-v3
+python -m pytest tests/test_skill_architecture.py -q
+python -m pytest tests -q
+```
