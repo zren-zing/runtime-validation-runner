@@ -13,6 +13,7 @@ SKILL = ROOT / "SKILL.md"
 README = ROOT / "README.md"
 RUNNER_CLI = ROOT / "docs" / "runner-cli.md"
 OPENAI_YAML = ROOT / "agents" / "openai.yaml"
+LOCAL_QUICK_VALIDATE = ROOT / "scripts" / "quick_validate.py"
 SUBAGENT_ROOT = ROOT / "references" / "subagents"
 SUBAGENTS = ("scenario-explorer", "safety-reviewer", "failure-diagnoser")
 
@@ -95,6 +96,54 @@ def test_skill_documents_author_as_primary_natural_language_entry() -> None:
     )
     assert "Use `author` as the primary natural-language" in text
     assert "--bootstrap-locators" in text
+
+
+def test_skill_keeps_cli_reference_progressively_disclosed() -> None:
+    text = SKILL.read_text(encoding="utf-8")
+    powershell_blocks = re.findall(r"```powershell\n(.*?)\n```", text, re.DOTALL)
+    skill_commands = [
+        line.strip()
+        for block in powershell_blocks
+        for line in block.splitlines()
+        if line.strip().startswith("rvr-v3 ")
+    ]
+
+    assert 1 <= len(skill_commands) <= 4
+    assert "Read `docs/runner-cli.md` before using those commands" in text
+    assert "Do not copy the CLI reference into this entry file." in text
+    assert "`docs/implementation-plan.md`: treat as a superseded draft." in text
+
+
+def test_skill_validation_uses_local_script() -> None:
+    text = SKILL.read_text(encoding="utf-8")
+
+    assert LOCAL_QUICK_VALIDATE.exists()
+    assert "python scripts/quick_validate.py ." in text
+    assert ".codex/skills/.system" not in text
+    assert "C:/Users/" not in text
+    assert "C:\\Users\\" not in text
+
+
+def test_skill_requires_consolidation_guidance_after_authoring() -> None:
+    skill_text = SKILL.read_text(encoding="utf-8")
+    runner_text = RUNNER_CLI.read_text(encoding="utf-8")
+
+    required_skill_phrases = (
+        "Always report the consolidation decision after `author`, `explore`, or live path validation.",
+        "recommend solidifying it with `rvr-v3 review`",
+        "explain why it cannot be solidified yet",
+        "Avoid endless exploration loops",
+    )
+    for phrase in required_skill_phrases:
+        assert phrase in skill_text
+
+    required_runner_phrases = (
+        "Report a consolidation decision after authoring.",
+        "return a recommendation to solidify the path with `rvr-v3 review`",
+        "return the blocking reasons instead of silently continuing exploration",
+    )
+    for phrase in required_runner_phrases:
+        assert phrase in runner_text
 
 
 def test_runner_cli_docs_list_current_commands() -> None:
