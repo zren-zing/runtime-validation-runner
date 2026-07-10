@@ -57,26 +57,21 @@ def test_author_e2e_from_natural_language_to_generated_artifacts(tmp_path: Path)
 
 def test_skill_runtime_adapter_contract_is_documented() -> None:
     skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
     command = (
-        'rvr-v3 author --automation-root <root> --goal "<goal>" '
+        'python scripts/rvr_v3.py author --automation-root <root> --goal "<goal>" '
         "--locators <locators> --runtime-config <runtime-config> "
         "--fixture <fixture> --output-dir build/rvr-v3 "
         "--generated-output-dir generated --subagent-script <subagent-script.jsonl>"
     )
 
     assert command in skill
-    assert command in readme
     assert "skill runtime adapter may omit this CLI fixture adapter parameter" in skill
     assert "bare CLI/CI uses --subagent-script" in skill
-    assert "skill runtime adapter may omit this CLI fixture adapter parameter" in readme
-    assert "bare CLI/CI uses --subagent-script" in readme
     assert "Skill runtime adapter contract" in skill
     assert "scenario-explorer" in skill
     assert "safety-reviewer" in skill
     assert "failure-diagnoser" in skill
     assert skill.index(command) < skill.index("Manual validate/observe/act/export/review/run")
-    assert readme.index(command) < readme.index("Manual validate/observe/act/export/review/run")
 
 
 def test_author_e2e_promotes_only_after_safety_and_uniqueness(

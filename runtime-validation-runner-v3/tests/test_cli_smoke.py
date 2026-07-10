@@ -20,7 +20,7 @@ def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-def test_console_help_lists_all_commands() -> None:
+def test_script_help_lists_all_commands() -> None:
     result = run_cli("--help")
 
     assert result.returncode == 0
@@ -28,10 +28,10 @@ def test_console_help_lists_all_commands() -> None:
         assert command in result.stdout
 
 
-def test_module_entrypoint_lists_all_commands() -> None:
+def test_script_entrypoint_works_from_external_cwd(tmp_path: Path) -> None:
     result = subprocess.run(
-        [sys.executable, "-m", "rvr_v3", "--help"],
-        cwd=ROOT,
+        [sys.executable, str(CLI), "--help"],
+        cwd=tmp_path,
         text=True,
         capture_output=True,
         check=False,
@@ -54,32 +54,3 @@ def test_missing_command_exits_nonzero() -> None:
 
     assert result.returncode != 0
     assert "usage:" in result.stderr
-
-
-def test_isolated_install_entrypoints_list_all_commands(tmp_path: Path) -> None:
-    venv = tmp_path / "venv"
-    subprocess.run(
-        [sys.executable, "-m", "venv", str(venv)],
-        cwd=ROOT,
-        check=True,
-    )
-    python = venv / "Scripts" / "python.exe"
-    console = venv / "Scripts" / "rvr-v3.exe"
-
-    subprocess.run(
-        [str(python), "-m", "pip", "install", "--no-deps", "-e", str(ROOT)],
-        cwd=ROOT,
-        check=True,
-    )
-
-    for command in ([str(console), "--help"], [str(python), "-m", "rvr_v3", "--help"]):
-        result = subprocess.run(
-            command,
-            cwd=tmp_path,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        assert result.returncode == 0, result.stderr
-        for cli_command in COMMANDS:
-            assert cli_command in result.stdout

@@ -11,14 +11,9 @@ This repository contains four automation skill surfaces:
 This README documents the current `runtime-validation-runner-v2` layout in this
 repository. Do not use older `.claude/skills/...` paths with this checkout.
 
-## Install
+## Preflight
 
-```powershell
-cd E:\AICode\runtime-validation-runner
-python -m pip install -r runtime-validation-runner-v2\requirements.txt
-```
-
-Preflight for Windows UIA runs:
+Verify local Python and runtime dependencies before Windows UIA runs:
 
 ```powershell
 python --version
@@ -87,7 +82,8 @@ runtime-validation-runner-v2/references/ACCESSIBLE.md
 The v3 bridge runner is intentionally independent from `client-automation-*`.
 Its design lives under:
 
-- [runtime-validation-runner-v3](./runtime-validation-runner-v3/README.md)
+- [runtime-validation-runner-v3 skill](./runtime-validation-runner-v3/SKILL.md)
+- [v3 runner CLI](./runtime-validation-runner-v3/docs/runner-cli.md)
 
 ## Tests
 

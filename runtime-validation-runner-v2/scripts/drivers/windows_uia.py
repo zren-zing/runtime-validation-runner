@@ -140,7 +140,7 @@ class WindowsUIADriver(UIDriver):
         if auto is None:
             raise RuntimeError(
                 "uiautomation is required for the Windows UIA driver. "
-                "Install dependencies from runtime-validation-runner-v2/requirements.txt first."
+                "Install missing Python dependencies for the runtime-validation-runner-v2 skill first."
             )
         if debug_capture not in {"none", "cdb"}:
             raise ValueError(f"unsupported debug_capture: {debug_capture}")

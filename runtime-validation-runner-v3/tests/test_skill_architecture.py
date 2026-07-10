@@ -10,7 +10,6 @@ from rvr_v3.cli import COMMANDS
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "SKILL.md"
-README = ROOT / "README.md"
 RUNNER_CLI = ROOT / "docs" / "runner-cli.md"
 OPENAI_YAML = ROOT / "agents" / "openai.yaml"
 LOCAL_QUICK_VALIDATE = ROOT / "scripts" / "quick_validate.py"
@@ -90,8 +89,8 @@ def test_skill_documents_author_as_primary_natural_language_entry() -> None:
     text = SKILL.read_text(encoding="utf-8")
     workflow = text.split("## Workflow", 1)[1]
 
-    assert "rvr-v3 author --automation-root <root> --goal" in workflow
-    assert workflow.index("rvr-v3 author --automation-root <root> --goal") < workflow.index(
+    assert "python scripts/rvr_v3.py author --automation-root <root> --goal" in workflow
+    assert workflow.index("python scripts/rvr_v3.py author --automation-root <root> --goal") < workflow.index(
         "Manual validate/observe/act/export/review/run commands"
     )
     assert "Use `author` as the primary natural-language" in text
@@ -105,7 +104,7 @@ def test_skill_keeps_cli_reference_progressively_disclosed() -> None:
         line.strip()
         for block in powershell_blocks
         for line in block.splitlines()
-        if line.strip().startswith("rvr-v3 ")
+        if line.strip().startswith("python scripts/rvr_v3.py ")
     ]
 
     assert 1 <= len(skill_commands) <= 4
@@ -161,7 +160,6 @@ def test_runner_cli_docs_list_current_commands() -> None:
 
 def test_no_docs_claim_manual_artifact_preparation_is_required_for_author() -> None:
     docs = {
-        "README.md": README.read_text(encoding="utf-8").lower(),
         "SKILL.md": SKILL.read_text(encoding="utf-8").lower(),
         "docs/runner-cli.md": RUNNER_CLI.read_text(encoding="utf-8").lower(),
     }

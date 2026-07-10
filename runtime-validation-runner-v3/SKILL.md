@@ -6,15 +6,16 @@ description: Use when authoring, exploring, validating, running, reviewing, or d
 # Runtime Validation Runner V3
 
 Use this skill as the only entry point for Qt/QML runtime validation through
-the v3 Testability Bridge. Keep `rvr-v3` as the automation engine. Use
-SubAgents only for bounded reasoning, and pass their JSON through the runner
-contract layer before acting on it.
+the v3 Testability Bridge. Keep the bundled `scripts/rvr_v3.py` runner as the
+automation engine. Use SubAgents only for bounded reasoning, and pass their
+JSON through the runner contract layer before acting on it.
 
 ## Rules
 
-- Use `rvr-v3` for bridge observation, action execution, generated artifact
-  export, semantic safety artifact writing, locator proof, review promotion,
-  deterministic runs, diagnosis artifacts, and release gates.
+- Use `python scripts/rvr_v3.py` from this skill directory for bridge
+  observation, action execution, generated artifact export, semantic safety
+  artifact writing, locator proof, review promotion, deterministic runs,
+  diagnosis artifacts, and release gates.
 - SubAgents must not call the Qt bridge directly.
 - SubAgents must not write `review.state: reviewed` directly.
 - Only `rvr-v3 review` may promote generated artifacts.
@@ -57,14 +58,14 @@ Use `author` as the primary natural-language SubAgent workflow for generated
 drafts. If reviewed locators already exist, start with:
 
 ```powershell
-rvr-v3 author --automation-root <root> --goal "<goal>" --locators <locators> --runtime-config <runtime-config> --fixture <fixture> --output-dir build/rvr-v3 --generated-output-dir generated --subagent-script <subagent-script.jsonl>
+python scripts/rvr_v3.py author --automation-root <root> --goal "<goal>" --locators <locators> --runtime-config <runtime-config> --fixture <fixture> --output-dir build/rvr-v3 --generated-output-dir generated --subagent-script <subagent-script.jsonl>
 ```
 
 When no reviewed locator catalog exists yet, bootstrap generated locator
 candidates from the current bridge tree:
 
 ```powershell
-rvr-v3 author --automation-root <root> --goal "<goal>" --bootstrap-locators --runtime-config <runtime-config> --fixture <fixture> --output-dir build/rvr-v3 --generated-output-dir generated --subagent-script <subagent-script.jsonl>
+python scripts/rvr_v3.py author --automation-root <root> --goal "<goal>" --bootstrap-locators --runtime-config <runtime-config> --fixture <fixture> --output-dir build/rvr-v3 --generated-output-dir generated --subagent-script <subagent-script.jsonl>
 ```
 
 The skill runtime adapter may omit this CLI fixture adapter parameter when it
@@ -99,7 +100,7 @@ proof, then run the same reviewed scenario and current locator hashes against
 the live bridge:
 
 ```powershell
-rvr-v3 run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --bridge-url ws://127.0.0.1:<port> --token-env <ENV_NAME> --bridge-session-id <id> --window-binding <binding> --proof-mode live --output-dir <output-dir>
+python scripts/rvr_v3.py run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --bridge-url ws://127.0.0.1:<port> --token-env <ENV_NAME> --bridge-session-id <id> --window-binding <binding> --proof-mode live --output-dir <output-dir>
 ```
 
 For every live mutating step, preserve a feedback bundle containing the

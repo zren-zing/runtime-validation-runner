@@ -35,7 +35,7 @@ def _powershell_commands(path: Path) -> list[list[str]]:
     for block in blocks:
         for raw_line in block.splitlines():
             line = raw_line.strip()
-            if line.startswith("rvr-v3 "):
+            if line.startswith("python scripts/rvr_v3.py "):
                 commands.append(shlex.split(line, posix=False))
     return commands
 
@@ -47,8 +47,8 @@ def test_skill_workflow_commands_match_current_cli_options() -> None:
 
     assert commands
     for command in commands:
-        assert command[0] == "rvr-v3"
-        parser.parse_args(command[1:])
+        assert command[:2] == ["python", "scripts/rvr_v3.py"]
+        parser.parse_args(command[2:])
 
 
 def test_subagent_json_examples_are_valid_contract_outputs() -> None:

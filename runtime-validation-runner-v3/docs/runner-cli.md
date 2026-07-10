@@ -12,6 +12,18 @@ The CLI is intentionally small. It provides enough surface to validate the
 bridge contract, support observe-plan-act exploration, run deterministic
 scenarios, and export reviewed artifacts.
 
+## Invocation
+
+The runner is a bundled skill script, not a separately installed Python
+package. Invoke it from the skill directory:
+
+```powershell
+python scripts/rvr_v3.py <command> [options]
+```
+
+The parser still uses `rvr-v3` as its program name in help and diagnostics, but
+operators should not rely on a globally installed `rvr-v3` console script.
+
 ## Command Set
 
 The first CLI has thirteen commands:
@@ -117,7 +129,7 @@ Responsibilities:
 Command shape:
 
 ```text
-rvr-v3 bootstrap-locators --automation-root <root> --fixture <bridge-fixture-json> --output-dir generated [--json]
+python scripts/rvr_v3.py bootstrap-locators --automation-root <root> --fixture <bridge-fixture-json> --output-dir generated [--json]
 ```
 
 ## author
@@ -156,7 +168,7 @@ Responsibilities:
 Command shape:
 
 ```text
-rvr-v3 author --automation-root <root> --goal "<natural language goal>" (--locators <locators-yaml> | --bootstrap-locators) --runtime-config <runtime-config-yaml> --fixture <bridge-fixture-json> --output-dir <output-dir> [--generated-output-dir <dir>] --subagent-script <jsonl> [--max-iterations <n>] [--json]
+python scripts/rvr_v3.py author --automation-root <root> --goal "<natural language goal>" (--locators <locators-yaml> | --bootstrap-locators) --runtime-config <runtime-config-yaml> --fixture <bridge-fixture-json> --output-dir <output-dir> [--generated-output-dir <dir>] --subagent-script <jsonl> [--max-iterations <n>] [--json]
 ```
 
 `--subagent-script` is a deterministic JSONL adapter for tests and fixture CI.
@@ -206,8 +218,8 @@ Responsibilities:
 Command shapes:
 
 ```text
-rvr-v3 run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture-json> --output-dir <output-dir>
-rvr-v3 run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --bridge-url ws://127.0.0.1:<port> --token-env <ENV_NAME> --bridge-session-id <id> --window-binding <binding> --proof-mode live --output-dir <output-dir>
+python scripts/rvr_v3.py run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture-json> --output-dir <output-dir>
+python scripts/rvr_v3.py run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --bridge-url ws://127.0.0.1:<port> --token-env <ENV_NAME> --bridge-session-id <id> --window-binding <binding> --proof-mode live --output-dir <output-dir>
 ```
 
 ## export
@@ -239,7 +251,7 @@ Responsibilities:
 Command shape:
 
 ```text
-rvr-v3 prove-locators --automation-root <root> --scenario <scenario-yaml> --locators <locators-yaml> --fixture <bridge-fixture-json> --output-dir <output-dir> [--json]
+python scripts/rvr_v3.py prove-locators --automation-root <root> --scenario <scenario-yaml> --locators <locators-yaml> --fixture <bridge-fixture-json> --output-dir <output-dir> [--json]
 ```
 
 Fixture proof is deterministic CI evidence. Live proof is reserved for the
@@ -262,7 +274,7 @@ Responsibilities:
 Command shape:
 
 ```text
-rvr-v3 safety-review --automation-root <root> --scenario <generated-scenario-yaml> --locators <generated-locators-yaml> --trace <trace-json> --subagent-report <safety-report-json> --output-dir <output-dir> [--json]
+python scripts/rvr_v3.py safety-review --automation-root <root> --scenario <generated-scenario-yaml> --locators <generated-locators-yaml> --trace <trace-json> --subagent-report <safety-report-json> --output-dir <output-dir> [--json]
 ```
 
 ## diagnose
@@ -284,7 +296,7 @@ Responsibilities:
 Command shape:
 
 ```text
-rvr-v3 diagnose --automation-root <root> --failure-context <failure-context-json> --subagent-report <diagnosis-json> --output-dir <output-dir> [--json]
+python scripts/rvr_v3.py diagnose --automation-root <root> --failure-context <failure-context-json> --subagent-report <diagnosis-json> --output-dir <output-dir> [--json]
 ```
 
 ## review

@@ -72,7 +72,8 @@ scenario and locator artifacts directly under the tested application's
 
 The v3 runner may provide starter templates under
 `runtime-validation-runner-v3/templates/`. These templates are examples only.
-Consumers do not need to copy them before using `rvr-v3 author`; bootstrap mode
-can start from the current bridge fixture or live tree, write generated drafts,
-and then promote only through the review gate. Copy templates only when a team
-intentionally wants a static reference file.
+Consumers do not need to copy them before using
+`python scripts/rvr_v3.py author`; bootstrap mode can start from the current
+bridge fixture or live tree, write generated drafts, and then promote only
+through the review gate. Copy templates only when a team intentionally wants a
+static reference file.
