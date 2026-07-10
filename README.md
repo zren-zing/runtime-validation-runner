@@ -51,24 +51,55 @@ Run a scenario:
 
 ```powershell
 python runtime-validation-runner-v2\scripts\run.py `
-  --scenario path\to\RVA-LOGIN-001.yaml `
-  --config path\to\runtime-validation.local.yaml
+  --scenario <scenario-yaml> `
+  --config <runtime-config-yaml>
 ```
 
 Run with cdb debug-output capture:
 
 ```powershell
 python runtime-validation-runner-v2\scripts\run.py `
-  --scenario path\to\RVA-WORK-001.yaml `
-  --config path\to\runtime-validation.local.yaml `
+  --scenario <scenario-yaml> `
+  --config <runtime-config-yaml> `
   --debug-capture cdb `
   --fail-on-debug-warnings
 ```
+
+Use the cdb wrapper when attaching to an already running process, or when
+launching under cdb outside the normal scenario `launch_app` flow:
+
+```powershell
+python runtime-validation-runner-v2\scripts\cdb_capture.py `
+  --mode attach `
+  --process-name <process-name> `
+  --scenario <scenario-yaml> `
+  --config <runtime-config-yaml>
+
+python runtime-validation-runner-v2\scripts\cdb_capture.py `
+  --mode launch `
+  --exe <client-executable> `
+  --scenario <scenario-yaml> `
+  --config <runtime-config-yaml>
+```
+
+Useful cdb switches:
+
+- `--cdb-path`: override cdb executable discovery.
+- `--debug-warning-pattern`: add warning regexes for direct `run.py` cdb capture.
+- `--warning-pattern`: add warning regexes for `cdb_capture.py`.
+- `--fail-on-debug-warnings`: fail direct `run.py` runs when debug warnings are detected.
+- `--allow-warnings`: keep `cdb_capture.py` green when warning patterns match.
 
 Scenario runs write evidence under:
 
 ```text
 build/runtime-validation/<timestamp>-<scenario-id>/
+```
+
+The cdb wrapper writes evidence under:
+
+```text
+build/runtime-validation-cdb/<timestamp>-<scenario-id>/
 ```
 
 For the accessible selector contract, see
