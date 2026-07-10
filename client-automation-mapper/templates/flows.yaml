@@ -1,0 +1,12 @@
+apiVersion: client-automation-contracts.v1
+kind: FlowSet
+metadata:
+  app: app-id
+  owner: owner-team
+flows:
+  smoke:
+    reviewState: reviewed
+    steps:
+      - stepId: wait-main
+        action: wait_visible
+        target: main-content

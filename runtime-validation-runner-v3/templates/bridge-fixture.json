@@ -1,0 +1,34 @@
+{
+  "apiVersion": "runtime-validation-runner-v3/v1",
+  "state": {
+    "appId": "<app-id>",
+    "bridgeSessionId": "fixture-session",
+    "activeWindow": "fixture-window",
+    "currentPage": "page.login",
+    "route": "/login",
+    "loading": false
+  },
+  "tree": {
+    "page": "page.login",
+    "elements": [
+      {
+        "testId": "page.login",
+        "objectName": "page.login",
+        "role": "page",
+        "label": "Login",
+        "enabled": true,
+        "visible": true,
+        "bounds": {"x": 0, "y": 0, "width": 1280, "height": 800}
+      },
+      {
+        "testId": "login.username",
+        "objectName": "login.username",
+        "role": "input",
+        "label": "Username",
+        "enabled": true,
+        "visible": true,
+        "bounds": {"x": 100, "y": 120, "width": 300, "height": 32}
+      }
+    ]
+  }
+}

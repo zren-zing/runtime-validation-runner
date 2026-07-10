@@ -1,0 +1,185 @@
+---
+name: runtime-validation-runner-v3
+description: Use when authoring, exploring, validating, running, reviewing, or diagnosing Qt/QML runtime validation scenarios through the v3 Testability Bridge; when working with rvr-v3, bridge fixtures, scenario YAML, locator YAML, runtime config, evidence bundles, review gates, release gates, or the scenario-explorer, safety-reviewer, and failure-diagnoser SubAgent contracts.
+---
+
+# Runtime Validation Runner V3
+
+Use this skill as the only entry point for Qt/QML runtime validation through
+the v3 Testability Bridge. Keep the bundled `scripts/rvr_v3.py` runner as the
+automation engine. Use SubAgents only for bounded reasoning, and pass their
+JSON through the runner contract layer before acting on it.
+
+## Rules
+
+- Use `python scripts/rvr_v3.py` from this skill directory for bridge
+  observation, action execution, generated artifact export, semantic safety
+  artifact writing, locator proof, review promotion, deterministic runs,
+  diagnosis artifacts, and release gates.
+- SubAgents must not call the Qt bridge directly.
+- SubAgents must not write `review.state: reviewed` directly.
+- Only `rvr-v3 review` may promote generated artifacts.
+- Keep the bridge test-build-only, loopback-only, token-protected, and
+  release-build-disabled.
+- Keep consumer-owned scenarios, locators, fixtures, runtime config, traces,
+  evidence, and generated artifacts under the consuming application's
+  `runtime-validation/` directory. Pass that directory as `--automation-root`.
+- Treat generated scenarios, generated locators, generated traces, bootstrap
+  locator candidates, SubAgent reports, and diagnostic reports as draft or
+  advisory material until the relevant deterministic runner gate accepts them.
+- Use fixture proof for authoring and CI. Use live bridge proof for release
+  readiness; fixture proof must not set `releaseReady: true`.
+- Store secret values only through `secretRef` entries backed by runtime config
+  environment references. Never write secret values to traces, evidence,
+  stdout, generated YAML, committed files, or SubAgent prompts.
+- Do not use hidden endpoints, source scanning, unrestricted QML method calls,
+  full-desktop screenshots, physical input, or test-only business shortcuts.
+- Do not automate CAPTCHA, MFA, or external identity challenges. Test
+  environments must disable those challenges, provide deterministic fixture
+  proof, or the live run must stop as blocked with evidence.
+- Prefer action locators that include `testId`, `role`, and `page`. When
+  visible controls duplicate a `testId`, include `role` or another stable
+  scope; ambiguity is a runner failure, not a reason to guess.
+- Treat natural-language goals as incomplete workflow descriptions. Drive live
+  validation through observe -> understand -> act -> feedback loops, and handle
+  prompts, loading states, recoverable errors, lock screens, and similar
+  intermediate states as explicit branches.
+- For live UI actions, do not use OS-level physical input or desktop-wide
+  injection. Bridge actions may use in-process, bound-window Qt events only
+  when a safer semantic action does not trigger the real application behavior,
+  and the trace should record the dispatch mode.
+- Treat redacted application logs and API request/response outcomes as
+  first-class live evidence alongside bridge `state`, `tree`, action result,
+  and postcondition evidence.
+
+## Workflow
+
+Use `author` as the primary natural-language SubAgent workflow for generated
+drafts. If reviewed locators already exist, start with:
+
+```powershell
+python scripts/rvr_v3.py author --automation-root <root> --goal "<goal>" --locators <locators> --runtime-config <runtime-config> --fixture <fixture> --output-dir build/rvr-v3 --generated-output-dir generated --subagent-script <subagent-script.jsonl>
+```
+
+When no reviewed locator catalog exists yet, bootstrap generated locator
+candidates from the current bridge tree:
+
+```powershell
+python scripts/rvr_v3.py author --automation-root <root> --goal "<goal>" --bootstrap-locators --runtime-config <runtime-config> --fixture <fixture> --output-dir build/rvr-v3 --generated-output-dir generated --subagent-script <subagent-script.jsonl>
+```
+
+The skill runtime adapter may omit this CLI fixture adapter parameter when it
+dispatches real SubAgents directly; bare CLI/CI uses --subagent-script.
+
+Manual validate/observe/act/export/review/run commands remain reference/debug
+surfaces. Read `docs/runner-cli.md` before using those commands or any command
+option not shown above. Do not copy the CLI reference into this entry file.
+
+Always report the consolidation decision after `author`, `explore`, or live path validation.
+Report one consolidation decision and then stop exploring unless new evidence
+is needed:
+
+- `Can solidify`: the path has successful execution evidence, safety status is
+  `passed`, locator uniqueness proof exists, and no review gate blockers
+  remain; recommend solidifying it with `rvr-v3 review` and include the
+  scenario, locator, trace, safety report, and proof paths needed for that
+  command.
+- `Cannot solidify yet`: explain why it cannot be solidified yet and list the
+  concrete blockers, such as blocked exploration, failed or missing safety
+  review, missing or stale trace, missing or failed uniqueness proof, ambiguous
+  locator, missing postcondition, missing cleanup/final-state assertion,
+  unsupported CAPTCHA/MFA/external identity challenge, or live proof still
+  required for release readiness.
+
+Avoid endless exploration loops. Once a user goal has produced a repeatable
+draft path, either recommend solidification or report the specific blockers
+preventing solidification before doing more exploration.
+
+For release readiness, first run reviewed scenarios in fixture mode for CI
+proof, then run the same reviewed scenario and current locator hashes against
+the live bridge:
+
+```powershell
+python scripts/rvr_v3.py run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --bridge-url ws://127.0.0.1:<port> --token-env <ENV_NAME> --bridge-session-id <id> --window-binding <binding> --proof-mode live --output-dir <output-dir>
+```
+
+For every live mutating step, preserve a feedback bundle containing the
+requested action, bridge action result, post-action state/tree, relevant
+redacted app log tail, relevant API outcome when available, and declared
+postcondition. If UI state and log/API feedback disagree, preserve both and
+diagnose the combined evidence instead of making a UI-only pass/fail decision.
+
+## Skill runtime adapter contract
+
+When real SubAgent capability is available, do not pass arbitrary LLM text to
+the CLI. Use this handshake:
+
+1. Read the current `author` workflow state from the runner transcript.
+2. Dispatch `scenario-explorer` with sanitized observation, prior trace
+   summary, relevant locator draft, runtime policy summary, and user goal.
+3. Pass only the returned JSON object to the runner contract layer.
+4. Let the runner validate JSON and execute the bounded command plan.
+5. Repeat until complete or blocked.
+6. After export, dispatch `safety-reviewer` with the generated scenario,
+   generated locators, trace, evidence manifest, export manifest, user goal,
+   intended environment, and current hash values.
+7. Pass only the returned `SafetyReviewReport` JSON to `rvr-v3 safety-review`.
+8. Generate locator uniqueness proof only after safety status is `passed`.
+9. On any failed author gate, dispatch `failure-diagnoser` with sanitized
+   failure context and pass only the returned JSON to `rvr-v3 diagnose`.
+
+SubAgent outputs are advisory inputs. Validate their output structure before
+feeding it into `rvr-v3`. Do not treat SubAgent text as proof of successful
+execution, locator uniqueness, safety approval, review promotion, or release
+readiness. When a SubAgent output validates, convert it to a command plan
+through the contract layer; the main skill or operator still invokes the
+runner command explicitly.
+
+## SubAgent Dispatch
+
+Read the matching contract before dispatching a SubAgent. Pass raw sanitized
+runner artifacts and the user goal, not hidden expected answers.
+
+- For natural-language path authoring, read
+  `references/subagents/scenario-explorer.md`.
+- For semantic safety review before promotion, read
+  `references/subagents/safety-reviewer.md`.
+- For failed runs, bridge mismatches, locator drift, evidence failures, review
+  gate failures, or environment failures, read
+  `references/subagents/failure-diagnoser.md`.
+
+## Resource Navigation
+
+- `docs/runner-cli.md`: read for command responsibilities, options, backend
+  selection, and current command list.
+- `docs/scenario-contract.md`: read for scenario YAML, locator YAML, review
+  state, evidence shape, cleanup, and secretRef rules.
+- `docs/bridge-contract.md`: read for bridge JSON-RPC, action/property
+  allowlists, target identity, live action dispatch, evidence, and security
+  boundaries.
+- `docs/consumer-artifact-layout.md`: read when setting up or inspecting a
+  consuming application's `runtime-validation/` directory.
+- `references/subagents/*.md`: read the specific role contract before
+  dispatching that SubAgent or validating example JSON.
+- `templates/`: use as starter examples only; `author --bootstrap-locators`
+  can generate drafts without manual generated-artifact preparation.
+- `bridge/`: use for the guarded C++/Qt test-build bridge skeleton.
+- `docs/implementation-plan-v2.md`: use as implementation history and coverage
+  map, not as the operator workflow.
+- `docs/implementation-plan.md`: treat as a superseded draft.
+
+Load only the resource needed for the current task. Prefer `docs/runner-cli.md`
+for command syntax, `docs/scenario-contract.md` for artifact schema questions,
+and `docs/bridge-contract.md` for bridge behavior or security questions.
+
+## Verification
+
+For skill packaging changes, run:
+
+```powershell
+cd runtime-validation-runner-v3
+python scripts/quick_validate.py .
+python -m pytest tests/test_skill_architecture.py -q
+python -m pytest tests/test_subagent_contracts.py -q
+python -m pytest tests -q
+```

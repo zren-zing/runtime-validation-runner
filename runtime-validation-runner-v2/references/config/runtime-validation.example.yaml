@@ -1,0 +1,33 @@
+# Copy this file to a local, untracked path before filling secrets.
+# Example: scripts/rva/config/runtime-validation.local.yaml
+
+username: ""
+password: ""
+endpoint: "http://127.0.0.1:8080"
+
+# Logical runner anchors to UIA Name aliases. The driver always tries exact
+# AutomationId first; these names are used as the second lookup path.
+accessible_names:
+  login.username.input: "Login username input"
+  login.password.input: "Login password input"
+  login.endpoint.input: "Login endpoint input"
+  login.submit.button: "Login submit button"
+  captcha.background.image: "Captcha background image"
+  captcha.slider.piece: "Captcha slider piece"
+  captcha.slider.track: "Captcha slider track"
+  captcha.slider.handle: "Captcha slider handle"
+  work.main.content: "Work main content"
+  upgrade.remind_later.button: "Remind me later"
+
+# Optional diagnostics. Paths are resolved relative to this config file first,
+# then relative to the project root.
+log_files: []
+log_globs: []
+log_tail_lines: 400
+interface_error_patterns:
+  - "/api/"
+  - "http status"
+  - "request failed"
+  - "response failed"
+  - "network error"
+  - "timeout"

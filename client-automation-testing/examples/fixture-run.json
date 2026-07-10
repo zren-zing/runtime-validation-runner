@@ -1,0 +1,8 @@
+{
+  "steps": {
+    "wait-main": {
+      "uia": "pass",
+      "vision": "pass"
+    }
+  }
+}

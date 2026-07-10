@@ -1,0 +1,128 @@
+# Scenario Contract
+
+Status: Draft
+Date: 2026-07-06
+
+## Purpose
+
+This document defines the deterministic scenario shape exported after v3 agent
+exploration succeeds.
+
+Natural-language execution is useful for authoring and diagnosis, but CI should
+run reviewed deterministic YAML artifacts.
+
+## Scenario Example
+
+```yaml
+apiVersion: runtime-validation-runner-v3/v1
+kind: Scenario
+metadata:
+  id: LOGIN-SMOKE-001
+  app: <app-id>
+  owner: <owner-team>
+  review:
+    state: reviewed
+    reviewer: <reviewer-id>
+
+defaults:
+  via: bridge
+
+steps:
+  - action: type
+    target: login.username
+    value: ${username}
+  - action: type
+    target: login.password
+    value:
+      secretRef: LOGIN_PASSWORD
+  - action: click
+    target: login.submit
+  - action: wait
+    target: page.home
+    property: visible
+    equals: true
+
+assertions:
+  - type: page_equals
+    page: page.home
+```
+
+Write scenarios must declare owned test data and cleanup or a final-state
+assertion.
+
+```yaml
+testData:
+  ownership:
+    prefix: rvr-v3-${runId}
+    cleanup: required
+
+cleanup:
+  - action: delete_if_exists
+    target: records.item
+    match:
+      name: ${testData.recordName}
+```
+
+## Locator Example
+
+```yaml
+apiVersion: runtime-validation-runner-v3/v1
+kind: LocatorSet
+metadata:
+  app: <app-id>
+  owner: <owner-team>
+
+locators:
+  login.submit:
+    intent: Submit the login form.
+    bridge:
+      testId: login.submit
+      role: button
+      page: page.login
+      review:
+        state: reviewed
+        reviewer: <reviewer-id>
+```
+
+## Rules
+
+- Scenario steps use logical targets, not raw object paths or coordinates.
+- Bridge locators must include page scope.
+- Mutating steps require reviewed locators.
+- MVP scenarios are limited to low-risk and recoverable workflows.
+- Write scenarios must use scenario-owned test data.
+- Write scenarios must declare cleanup or a final-state assertion that proves
+  the data is recoverable and not polluting shared state.
+- Secret values use `secretRef`, never inline literals.
+- Ordinary username/password login may use `secretRef` for password fields.
+- MFA, CAPTCHA, and external identity challenge flows are out of scope for the
+  MVP.
+- Successful agent exploration exports generated drafts, not reviewed truth.
+- The safety-reviewer SubAgent reviews generated artifacts for semantic risks.
+- The runner `review` command is the only path that promotes generated
+  artifacts to reviewed state.
+- Promotion requires a successful trace, a safety-reviewer report with no
+  blocking findings, and fixture or live bridge proof that reviewed locators are
+  unique in their page scope.
+- When review uses fixture proof, the scenario may run in fixture CI only. A
+  matching live Qt success trace is required before the scenario can count as
+  release-ready or live-accepted.
+
+## Agent Trace
+
+Exploration should write an action trace that can be converted into scenario
+drafts.
+
+Trace entries should include:
+
+- observed page
+- visible semantic elements
+- planned next action
+- selected target
+- reason for selection
+- bridge command
+- result
+- postcondition
+- evidence paths
+
+The trace is diagnostic evidence. It is not itself the CI scenario contract.
