@@ -32,6 +32,18 @@ def write_text(path: Path, content: str) -> Path:
     return path
 
 
+def runtime_payload() -> dict[str, object]:
+    return {
+        "apiVersion": "runtime-validation-runner-v3/v1",
+        "kind": "RuntimeConfig",
+        "metadata": {"env": "test"},
+        "secrets": {
+            "LOGIN_PASSWORD": {"env": "RVR_TEST_LOGIN_PASSWORD"},
+        },
+        "evidence": {"mode": "redacted-summary"},
+    }
+
+
 def fixture_payload() -> dict[str, object]:
     return {
         "apiVersion": "runtime-validation-runner-v3/v1",
@@ -68,6 +80,23 @@ def fixture_payload() -> dict[str, object]:
                     "visible": True,
                     "enabled": True,
                     "bounds": {"x": 10, "y": 20, "width": 200, "height": 30},
+                },
+                {
+                    "testId": "login.password",
+                    "role": "password",
+                    "page": "page.login",
+                    "visible": True,
+                    "enabled": True,
+                    "sensitive": True,
+                    "bounds": {"x": 10, "y": 50, "width": 200, "height": 30},
+                },
+                {
+                    "testId": "profile.country",
+                    "role": "combobox",
+                    "page": "page.login",
+                    "visible": True,
+                    "enabled": True,
+                    "bounds": {"x": 10, "y": 85, "width": 200, "height": 30},
                 },
                 {
                     "testId": "login.hidden",
@@ -126,6 +155,15 @@ def locator_payload() -> dict[str, object]:
             "page.login": {"bridge": {"testId": "page.login", "page": "page.login"}},
             "page.home": {"bridge": {"testId": "page.home", "page": "page.home"}},
             "login.username": {"bridge": {"testId": "login.username", "page": "page.login"}},
+            "login.password": {
+                "bridge": {
+                    "testId": "login.password",
+                    "page": "page.login",
+                    "role": "password",
+                    "sensitive": True,
+                }
+            },
+            "profile.country": {"bridge": {"testId": "profile.country", "page": "page.login"}},
             "login.hidden": {"bridge": {"testId": "login.hidden", "page": "page.login"}},
             "login.disabled": {"bridge": {"testId": "login.disabled", "page": "page.login"}},
             "login.submit": {"bridge": {"testId": "login.submit", "page": "page.login"}},
@@ -139,6 +177,7 @@ def arrange_root(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     root = tmp_path / "automation"
     fixture = write_json(root / "fixtures" / "bridge-tree-login.json", fixture_payload())
     locators = write_yaml(root / "locators" / "controls.yaml", locator_payload())
+    write_yaml(root / "runtime.yaml", runtime_payload())
     output_dir = root / "build" / "rvr-v3"
     postcondition = write_json(
         root / "postcondition.json",
@@ -170,6 +209,9 @@ def run_act(
     target: str,
     action: str,
     postcondition: Path | None = None,
+    value: str | None = None,
+    secret_ref: str | None = None,
+    runtime_config: Path | None = None,
 ) -> int:
     args = [
         "act",
@@ -188,6 +230,12 @@ def run_act(
     ]
     if postcondition is not None:
         args.extend(["--postcondition", str(postcondition.relative_to(root))])
+    if value is not None:
+        args.extend(["--value", value])
+    if secret_ref is not None:
+        args.extend(["--secret-ref", secret_ref])
+    if runtime_config is not None:
+        args.extend(["--runtime-config", str(runtime_config.relative_to(root))])
     return main(args)
 
 
@@ -228,30 +276,27 @@ def test_observe_rejects_irrelevant_command_options(tmp_path: Path) -> None:
 def test_act_rejects_irrelevant_command_options(tmp_path: Path) -> None:
     root, fixture, locators, postcondition = arrange_root(tmp_path)
 
-    with pytest.raises(SystemExit) as exc_info:
-        main(
-            [
-                "act",
-                "--automation-root",
-                str(root),
-                "--locators",
-                str(locators.relative_to(root)),
-                "--target",
-                "login.submit",
-                "--action",
-                "click",
-                "--postcondition",
-                str(postcondition.relative_to(root)),
-                "--fixture",
-                str(fixture.relative_to(root)),
-                "--output-dir",
-                "build/rvr-v3",
-                "--runtime-config",
-                "runtime.yaml",
-            ]
-        )
-
-    assert exc_info.value.code == 2
+    assert main(
+        [
+            "act",
+            "--automation-root",
+            str(root),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--target",
+            "login.submit",
+            "--action",
+            "click",
+            "--postcondition",
+            str(postcondition.relative_to(root)),
+            "--fixture",
+            str(fixture.relative_to(root)),
+            "--output-dir",
+            "build/rvr-v3",
+            "--runtime-config",
+            "runtime.yaml",
+        ]
+    ) == 2
 
 
 def test_observe_writes_sanitized_state(tmp_path: Path) -> None:
@@ -442,6 +487,145 @@ def test_act_rejects_value_actions_before_dispatch(tmp_path: Path, action: str) 
         == 2
     )
     assert not output_dir.exists()
+
+
+def test_act_types_plain_value_through_fixture_and_trace(tmp_path: Path) -> None:
+    root, fixture, locators, _postcondition = arrange_root(tmp_path)
+    output_dir = root / "build" / "rvr-v3"
+    typed_postcondition = write_json(
+        root / "postcondition-typed.json",
+        {"target": "login.username", "property": "value", "equals": "alice"},
+    )
+
+    assert (
+        run_act(
+            root,
+            locators,
+            fixture,
+            output_dir,
+            target="login.username",
+            action="type",
+            value="alice",
+            postcondition=typed_postcondition,
+        )
+        == 0
+    )
+
+    trace = read_json(latest_run(output_dir) / "trace.json")
+    assert trace["entries"] == [
+        {"action": "type", "secret": False, "target": "login.username", "value": "alice"},
+        {
+            "action": "wait",
+            "condition": {
+                "target": {"testId": "login.username", "page": "page.login"},
+                "property": "value",
+                "equals": "alice",
+            },
+        },
+    ]
+
+
+def test_act_types_secret_ref_without_leaking_value(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, fixture, locators, _postcondition = arrange_root(tmp_path)
+    output_dir = root / "build" / "rvr-v3"
+    runtime_config = root / "runtime.yaml"
+    monkeypatch.setenv("RVR_TEST_LOGIN_PASSWORD", "raw-password-value")
+    secret_postcondition = write_json(
+        root / "postcondition-secret.json",
+        {"target": "page.login", "property": "visible", "equals": True},
+    )
+
+    assert (
+        run_act(
+            root,
+            locators,
+            fixture,
+            output_dir,
+            target="login.password",
+            action="type",
+            secret_ref="LOGIN_PASSWORD",
+            runtime_config=runtime_config,
+            postcondition=secret_postcondition,
+        )
+        == 0
+    )
+
+    trace_text = (latest_run(output_dir) / "trace.json").read_text(encoding="utf-8")
+    assert "raw-password-value" not in trace_text
+    assert "LOGIN_PASSWORD" in trace_text
+    trace = json.loads(trace_text)
+    assert trace["entries"][0] == {
+        "action": "type",
+        "secret": True,
+        "secretRef": "LOGIN_PASSWORD",
+        "target": "login.password",
+        "value": "[REDACTED_SECRET]",
+    }
+
+
+def test_act_selects_value_through_fixture(tmp_path: Path) -> None:
+    root, fixture, locators, _postcondition = arrange_root(tmp_path)
+    output_dir = root / "build" / "rvr-v3"
+    selected_postcondition = write_json(
+        root / "postcondition-selected.json",
+        {"target": "profile.country", "property": "value", "equals": "CN"},
+    )
+
+    assert (
+        run_act(
+            root,
+            locators,
+            fixture,
+            output_dir,
+            target="profile.country",
+            action="select",
+            value="CN",
+            postcondition=selected_postcondition,
+        )
+        == 0
+    )
+
+    trace = read_json(latest_run(output_dir) / "trace.json")
+    assert trace["entries"][0] == {"action": "select", "target": "profile.country", "value": "CN"}
+
+
+def test_act_rejects_value_and_secret_ref_together(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, fixture, locators, postcondition = arrange_root(tmp_path)
+    monkeypatch.setenv("RVR_TEST_LOGIN_PASSWORD", "raw-password-value")
+
+    assert (
+        run_act(
+            root,
+            locators,
+            fixture,
+            root / "build" / "rvr-v3",
+            target="login.password",
+            action="type",
+            value="raw-value",
+            secret_ref="LOGIN_PASSWORD",
+            runtime_config=root / "runtime.yaml",
+            postcondition=postcondition,
+        )
+        == 2
+    )
+
+
+def test_act_rejects_secret_ref_without_runtime_config(tmp_path: Path) -> None:
+    root, fixture, locators, postcondition = arrange_root(tmp_path)
+
+    assert (
+        run_act(
+            root,
+            locators,
+            fixture,
+            root / "build" / "rvr-v3",
+            target="login.password",
+            action="type",
+            secret_ref="LOGIN_PASSWORD",
+            postcondition=postcondition,
+        )
+        == 2
+    )
 
 
 def test_act_requires_postcondition_for_mutating_action(tmp_path: Path) -> None:

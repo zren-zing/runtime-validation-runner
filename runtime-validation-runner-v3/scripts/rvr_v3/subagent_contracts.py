@@ -7,7 +7,9 @@ from typing import Any
 API_VERSION = "runtime-validation-runner-v3/v1"
 SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 EXTENSION_FIELDS = {"metadata"}
-SUPPORTED_SCENARIO_ACTIONS = {"focus", "click", "toggle"}
+SUPPORTED_SCENARIO_ACTIONS = {"click", "focus", "select", "toggle", "type"}
+VALUE_ACTIONS = {"select", "type"}
+_SENSITIVE_TARGET_PARTS = ("password", "pin", "secret", "token")
 
 
 class ContractError(ValueError):
@@ -54,9 +56,12 @@ def _validate_scenario_explorer(payload: dict[str, object]) -> None:
         action = _required_string(payload, "action")
         if action not in SUPPORTED_SCENARIO_ACTIONS:
             raise ContractError(f"Unsupported scenario-explorer action: {action}")
-        _required_string(payload, "target")
+        target = _required_string(payload, "target")
         _required_mapping(payload, "postcondition")
         _required_string(payload, "reason")
+        if action in VALUE_ACTIONS:
+            allowed.add("value")
+            _validate_value_action_payload(action, target, payload)
     elif status == "observe-required":
         allowed.update({"neededEvidence"})
         _required_string(payload, "reason")
@@ -150,14 +155,17 @@ def _validate_failure_diagnoser(payload: dict[str, object]) -> None:
 def _scenario_explorer_plan(payload: dict[str, object]) -> dict[str, object]:
     status = str(payload["status"])
     if status == "next-action":
+        required_options = {
+            "action": payload["action"],
+            "target": payload["target"],
+            "postcondition": payload["postcondition"],
+        }
+        if payload["action"] in VALUE_ACTIONS:
+            required_options["value"] = payload["value"]
         return {
             "status": "ready",
             "command": "act",
-            "requiredOptions": {
-                "action": payload["action"],
-                "target": payload["target"],
-                "postcondition": payload["postcondition"],
-            },
+            "requiredOptions": required_options,
         }
     if status == "observe-required":
         return {"status": "ready", "command": "observe", "requiredOptions": {}}
@@ -202,6 +210,30 @@ def _mapping(value: Any, label: str) -> dict[str, object]:
     if not isinstance(value, dict):
         raise ContractError(f"{label} must be a JSON object")
     return value
+
+
+def _validate_value_action_payload(action: str, target: str, payload: dict[str, object]) -> None:
+    if "value" not in payload:
+        raise ContractError(f"{action} action requires value")
+    value = payload["value"]
+    if action == "select":
+        if not isinstance(value, str) or not value:
+            raise ContractError("select action value must be a non-empty string")
+        return
+    if isinstance(value, dict):
+        if set(value) != {"secretRef"} or not isinstance(value.get("secretRef"), str) or not value["secretRef"]:
+            raise ContractError("type action value.secretRef is required for secret values")
+        return
+    if isinstance(value, str) and value:
+        if _looks_sensitive_target(target):
+            raise ContractError("type action value must use secretRef for sensitive targets")
+        return
+    raise ContractError("type action value must be a non-empty string or value.secretRef")
+
+
+def _looks_sensitive_target(target: str) -> bool:
+    normalized = target.replace("-", "_").lower()
+    return any(part in normalized for part in _SENSITIVE_TARGET_PARTS)
 
 
 def _string(payload: dict[str, object], key: str) -> str:

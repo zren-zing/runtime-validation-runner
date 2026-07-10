@@ -23,6 +23,9 @@ tree
 find
 property
 click
+rightClick
+doubleClick
+drag
 type
 focus
 select
@@ -212,6 +215,9 @@ Actions are allowlisted and must validate preconditions.
 Minimum action set:
 
 - `click`
+- `rightClick`
+- `doubleClick`
+- `drag`
 - `type`
 - `select`
 - `toggle`
@@ -233,7 +239,40 @@ adds an approval and rollback model.
 Ordinary username/password login is allowed in the MVP. Password values must
 enter the bridge only as write-only action input from a `secretRef`; the bridge
 must not return password text, include it in logs, or persist it in evidence.
-MFA, CAPTCHA, and external identity challenge automation are out of scope.
+MFA, CAPTCHA, and external identity challenge automation are out of scope. Live
+client validation must not solve or bypass those challenges. Test environments
+should disable them or provide deterministic non-production fixtures; otherwise
+the run must stop as blocked with evidence.
+
+Action dispatch should prefer the least intrusive mechanism that still triggers
+the same application behavior a user would trigger:
+
+1. semantic allowlisted control action when the target exposes a reliable public
+   action and it drives the same bindings/signals as user input
+2. in-process Qt event dispatch to the bound `QQuickWindow` when semantic action
+   is insufficient for QML bindings, validators, `MouseArea`, or custom controls
+3. no OS-level physical mouse/keyboard injection
+
+The bridge must not move the desktop cursor, type into the active OS window, or
+use desktop-wide input APIs. In-process Qt event dispatch is still a real
+application interaction and should be recorded in evidence as the dispatch mode.
+
+For `click`, an implementation may synthesize a `QMouseEvent` press/release at
+the target's center in the bound `QQuickWindow` after target preconditions pass.
+For `rightClick`, an implementation may synthesize a right-button
+press/release at the target center in the same bound window. For `doubleClick`,
+an implementation may synthesize the Qt window event sequence needed for QML
+`MouseArea` double-click handlers in the same bound window.
+For `drag`, an implementation may synthesize press/move/release events from the
+target center to a caller-provided delta in the same bound window. For `type`, an
+implementation may focus the target and synthesize `QKeyEvent` input into the
+bound window when direct value assignment would skip validators or QML change
+signals.
+
+When authoring locators for actions, include `testId`, `role`, and `page`
+whenever possible. If duplicate visible targets share a `testId`, callers must
+add `role` or another stable scope. The bridge should fail ambiguous actions
+instead of guessing.
 
 ## Wait
 
@@ -267,6 +306,7 @@ Failure evidence should include:
 - screenshot path
 - reduced tree path
 - redacted log path
+- relevant redacted API request/response outcome when available
 
 Raw evidence is restricted by default. Screenshots, tree dumps, property dumps,
 and logs must not be uploaded or committed unless a sanitized derivative is

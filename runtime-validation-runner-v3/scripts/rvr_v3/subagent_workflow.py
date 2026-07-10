@@ -138,6 +138,7 @@ def author(
                 _execute_action(
                     automation_root=automation_root,
                     locators=locators_for_author,
+                    runtime_config=runtime_config,
                     fixture=fixture,
                     output_root=output_root,
                     entries=entries,
@@ -260,6 +261,7 @@ def _execute_action(
     *,
     automation_root: str | Path,
     locators: str | Path,
+    runtime_config: str | Path,
     fixture: str | Path,
     output_root: Path,
     entries: list[dict[str, Any]],
@@ -278,6 +280,7 @@ def _execute_action(
         json.dumps(postcondition, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
+    secret_ref = _action_secret_ref(options)
     try:
         result = runner.act(
             automation_root=automation_root,
@@ -289,6 +292,11 @@ def _execute_action(
             postcondition=postcondition_path.relative_to(Path(automation_root).resolve())
             if action in runner.MUTATING_ACTIONS
             else None,
+            value=_action_value(options),
+            secret_ref=secret_ref,
+            runtime_config=Path(runtime_config).relative_to(Path(automation_root).resolve())
+            if secret_ref is not None and Path(runtime_config).is_absolute()
+            else runtime_config if secret_ref is not None else None,
         )
     except Exception as error:
         raise WorkflowError(f"Runner act gate failed: {error}", status=getattr(error, "status", 1)) from error
@@ -315,6 +323,18 @@ def _execute_action(
             output_root=output_root,
         )
     )
+
+
+def _action_value(options: dict[str, Any]) -> str | None:
+    value = options.get("value")
+    return value if isinstance(value, str) else None
+
+
+def _action_secret_ref(options: dict[str, Any]) -> str | None:
+    value = options.get("value")
+    if isinstance(value, dict) and isinstance(value.get("secretRef"), str):
+        return value["secretRef"]
+    return None
 
 
 def _complete_author_run(

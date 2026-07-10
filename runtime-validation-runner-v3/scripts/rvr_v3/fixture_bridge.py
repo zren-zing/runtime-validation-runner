@@ -30,7 +30,10 @@ SENSITIVE_ROLES = {"account", "password", "secure-edit", "secureEdit", "token"}
 
 _ACTION_ROLES: dict[str, set[str]] = {
     "click": {"button", "checkbox", "link", "menuitem", "option", "radio", "tab"},
+    "doubleClick": {"button", "checkbox", "link", "menuitem", "option", "radio", "row", "tab", "treeitem"},
+    "drag": {"slider"},
     "focus": {"combobox", "input", "password", "searchbox", "textbox"},
+    "rightClick": {"button", "checkbox", "link", "menuitem", "option", "radio", "row", "tab", "treeitem"},
     "select": {"combobox", "listbox", "select"},
     "toggle": {"checkbox", "switch"},
     "type": {"combobox", "input", "password", "searchbox", "textbox"},
@@ -101,18 +104,38 @@ class FixtureBridge:
         self._apply_transition(target, "onClick")
         return self.state()
 
-    def type(self, locator: dict[str, Any], value: str, secret: bool = False) -> dict[str, Any]:
+    def right_click(self, locator: dict[str, Any]) -> dict[str, Any]:
+        target = self._target_for_action(locator, "rightClick")
+        self._record({"action": "rightClick", "target": str(target.get("testId", ""))})
+        self._apply_transition(target, "onRightClick")
+        return self.state()
+
+    def double_click(self, locator: dict[str, Any]) -> dict[str, Any]:
+        target = self._target_for_action(locator, "doubleClick")
+        self._record({"action": "doubleClick", "target": str(target.get("testId", ""))})
+        self._apply_transition(target, "onDoubleClick")
+        return self.state()
+
+    def type(
+        self,
+        locator: dict[str, Any],
+        value: str,
+        secret: bool = False,
+        secret_ref: str | None = None,
+    ) -> dict[str, Any]:
         target = self._target_for_action(locator, "type")
         is_secret = secret or _is_sensitive_target(target)
         recorded_value = REDACTED_SECRET_MARKER if is_secret else value
-        self._record(
-            {
-                "action": "type",
-                "target": str(target.get("testId", "")),
-                "value": recorded_value,
-                "secret": is_secret,
-            }
-        )
+        entry: dict[str, Any] = {
+            "action": "type",
+            "target": str(target.get("testId", "")),
+            "value": recorded_value,
+            "secret": is_secret,
+        }
+        if secret_ref is not None:
+            entry["secretRef"] = secret_ref
+        self._record(entry)
+        target["value"] = value
         self._apply_transition(target, "onType")
         return self.state()
 
@@ -122,9 +145,29 @@ class FixtureBridge:
         self._apply_transition(target, "onFocus")
         return self.state()
 
+    def drag(
+        self,
+        locator: dict[str, Any],
+        *,
+        delta_x: int | float,
+        delta_y: int | float = 0,
+    ) -> dict[str, Any]:
+        target = self._target_for_action(locator, "drag")
+        self._record(
+            {
+                "action": "drag",
+                "target": str(target.get("testId", "")),
+                "deltaX": delta_x,
+                "deltaY": delta_y,
+            }
+        )
+        self._apply_transition(target, "onDrag")
+        return self.state()
+
     def select(self, locator: dict[str, Any], value: str) -> dict[str, Any]:
         target = self._target_for_action(locator, "select")
         self._record({"action": "select", "target": str(target.get("testId", "")), "value": value})
+        target["value"] = value
         self._apply_transition(target, "onSelect")
         return self.state()
 
@@ -161,7 +204,7 @@ class FixtureBridge:
         return self.state()
 
     def _target_for_action(self, locator: dict[str, Any], action: str) -> dict[str, Any]:
-        target = self.find(locator)
+        target = self._target_ref(locator)
         self._validate_action_preconditions(target)
         role = str(target.get("role", ""))
         if role not in _ACTION_ROLES[action]:
@@ -171,6 +214,28 @@ class FixtureBridge:
                 {"action": action, "role": role, "target": target.get("testId")},
             )
         return target
+
+    def _target_ref(self, locator: dict[str, Any]) -> dict[str, Any]:
+        matches = [
+            target
+            for target in self._targets
+            if target.get("visible", True) is True and self._matches_locator(target, locator)
+        ]
+        if not matches:
+            target_name = locator.get("testId") or locator.get("name") or locator
+            raise JsonRpcError(
+                ERROR_TARGET_NOT_FOUND,
+                f"Target not found: {target_name}",
+                {"locator": locator.copy()},
+            )
+        if len(matches) > 1:
+            match_ids = [str(match.get("testId", "")) for match in matches]
+            raise JsonRpcError(
+                ERROR_TARGET_AMBIGUOUS,
+                "Target is ambiguous",
+                {"matches": match_ids},
+            )
+        return matches[0]
 
     def _validate_action_preconditions(self, target: dict[str, Any]) -> None:
         if target.get("enabled", True) is False:

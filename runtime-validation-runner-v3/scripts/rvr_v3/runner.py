@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import asyncio
 import json
+import os
 import sys
 import uuid
 from copy import deepcopy
@@ -19,7 +20,7 @@ from rvr_v3.validation import ValidationError, _canonical_digest, _scenario_hash
 
 
 VALUE_ACTIONS = {"select", "type"}
-MUTATING_ACTIONS = {"click", "toggle"}
+MUTATING_ACTIONS = {"click", "doubleClick", "drag", "rightClick", "select", "toggle", "type"}
 SUPPORTED_ACTIONS = {*MUTATING_ACTIONS, "focus"}
 _SENSITIVE_KEY_PARTS = ("password", "pin", "secret", "token", "api_key", "apikey")
 _SENSITIVE_VALUE_CONTEXT_FIELDS = {"actual", "expected", "value", "text", "input"}
@@ -76,14 +77,67 @@ class BridgeBackend:
         self._record({"action": "click", "target": _target_name(locator)})
         return result
 
+    def right_click(self, locator: dict[str, Any]) -> dict[str, Any]:
+        result = _run_async(self._client.right_click(locator))
+        self._record({"action": "rightClick", "target": _target_name(locator)})
+        return result
+
+    def double_click(self, locator: dict[str, Any]) -> dict[str, Any]:
+        result = _run_async(self._client.double_click(locator))
+        self._record({"action": "doubleClick", "target": _target_name(locator)})
+        return result
+
     def focus(self, locator: dict[str, Any]) -> dict[str, Any]:
         result = _run_async(self._client.focus(locator))
         self._record({"action": "focus", "target": _target_name(locator)})
         return result
 
+    def type(
+        self,
+        locator: dict[str, Any],
+        value: str,
+        *,
+        secret: bool = False,
+        secret_ref: str | None = None,
+    ) -> dict[str, Any]:
+        result = _run_async(self._client.type(locator, value, secret=secret))
+        entry: dict[str, Any] = {
+            "action": "type",
+            "target": _target_name(locator),
+            "value": REDACTED_SECRET_MARKER if secret else value,
+            "secret": secret,
+        }
+        if secret_ref is not None:
+            entry["secretRef"] = secret_ref
+        self._record(entry)
+        return result
+
+    def drag(
+        self,
+        locator: dict[str, Any],
+        *,
+        delta_x: int | float,
+        delta_y: int | float = 0,
+    ) -> dict[str, Any]:
+        result = _run_async(self._client.drag(locator, delta_x=delta_x, delta_y=delta_y))
+        self._record(
+            {
+                "action": "drag",
+                "target": _target_name(locator),
+                "deltaX": delta_x,
+                "deltaY": delta_y,
+            }
+        )
+        return result
+
     def toggle(self, locator: dict[str, Any]) -> dict[str, Any]:
         result = _run_async(self._client.toggle(locator))
         self._record({"action": "toggle", "target": _target_name(locator)})
+        return result
+
+    def select(self, locator: dict[str, Any], value: str) -> dict[str, Any]:
+        result = _run_async(self._client.select(locator, value))
+        self._record({"action": "select", "target": _target_name(locator), "value": value})
         return result
 
     def wait(self, condition: dict[str, Any]) -> dict[str, Any]:
@@ -148,9 +202,12 @@ def act(
     window_binding: str | None = None,
     output_dir: str | Path,
     postcondition: str | Path | None = None,
+    delta_x: int | float = 0,
+    delta_y: int | float = 0,
+    value: str | None = None,
+    secret_ref: str | None = None,
+    runtime_config: str | Path | None = None,
 ) -> dict[str, Any]:
-    if action in VALUE_ACTIONS:
-        raise RunnerError(f"Action {action} requires value plumbing that is not implemented", status=2)
     if action not in SUPPORTED_ACTIONS:
         raise JsonRpcError(
             ERROR_INVALID_REQUEST,
@@ -159,6 +216,13 @@ def act(
         )
     if action in MUTATING_ACTIONS and not postcondition:
         raise RunnerError("Mutating actions require --postcondition", status=2)
+    resolved_value = _resolve_value_action_input(
+        automation_root=automation_root,
+        action=action,
+        value=value,
+        secret_ref=secret_ref,
+        runtime_config=runtime_config,
+    )
 
     locator_set = load_locators(automation_root, locators)
     locator = _locator_for_target(locator_set.raw, target)
@@ -173,7 +237,16 @@ def act(
     )
 
     backend.find(locator)
-    _dispatch(backend, action, locator)
+    _dispatch(
+        backend,
+        action,
+        locator,
+        delta_x=delta_x,
+        delta_y=delta_y,
+        value=resolved_value["value"],
+        secret=resolved_value["secret"],
+        secret_ref=resolved_value["secret_ref"],
+    )
     if condition is not None:
         if isinstance(backend, BridgeBackend):
             _verify_postcondition(backend, {}, condition, backend.actions)
@@ -306,7 +379,7 @@ def run(
     for step in _sequence(scenario_doc.raw.get("steps")):
         if not isinstance(step, dict):
             continue
-        _execute_scenario_step(backend, observed, locator_set.raw, step, entries)
+        _execute_scenario_step(backend, observed, locator_set.raw, step, entries, runtime_doc.raw)
     for step in _sequence(scenario_doc.raw.get("cleanup")):
         if not isinstance(step, dict):
             continue
@@ -391,15 +464,100 @@ def print_runner_error(error: Exception, *, as_json: bool, command: str) -> int:
     return status
 
 
-def _dispatch(backend: Any, action: str, locator: dict[str, Any]) -> None:
+def _dispatch(
+    backend: Any,
+    action: str,
+    locator: dict[str, Any],
+    *,
+    delta_x: int | float = 0,
+    delta_y: int | float = 0,
+    value: str | None = None,
+    secret: bool = False,
+    secret_ref: str | None = None,
+) -> None:
     if action == "click":
         backend.click(locator)
+    elif action == "rightClick":
+        backend.right_click(locator)
+    elif action == "doubleClick":
+        backend.double_click(locator)
+    elif action == "drag":
+        backend.drag(locator, delta_x=delta_x, delta_y=delta_y)
     elif action == "focus":
         backend.focus(locator)
+    elif action == "type":
+        if value is None:
+            raise RunnerError("Action type requires --value or --secret-ref", status=2)
+        backend.type(locator, value, secret=secret, secret_ref=secret_ref)
+    elif action == "select":
+        if value is None:
+            raise RunnerError("Action select requires --value", status=2)
+        backend.select(locator, value)
     elif action == "toggle":
         backend.toggle(locator)
     else:
         raise JsonRpcError(ERROR_INVALID_REQUEST, f"Unsupported action: {action}", {"action": action})
+
+
+def _resolve_value_action_input(
+    *,
+    automation_root: str | Path,
+    action: str,
+    value: str | None,
+    secret_ref: str | None,
+    runtime_config: str | Path | None,
+) -> dict[str, Any]:
+    if action not in VALUE_ACTIONS:
+        if value is not None or secret_ref is not None or runtime_config is not None:
+            raise RunnerError("--value, --secret-ref, and --runtime-config apply only to type/select actions", status=2)
+        return {"value": None, "secret": False, "secret_ref": None}
+    if value is not None and secret_ref is not None:
+        raise RunnerError("--value and --secret-ref are mutually exclusive", status=2)
+    if action == "select" and secret_ref is not None:
+        raise RunnerError("Action select does not support --secret-ref", status=2)
+    if value is not None:
+        return {"value": value, "secret": False, "secret_ref": None}
+    if secret_ref is not None:
+        if runtime_config is None:
+            raise RunnerError("--secret-ref requires --runtime-config", status=2)
+        runtime_doc = load_runtime_config(automation_root, runtime_config)
+        return {
+            "value": _runtime_secret_value(runtime_doc.raw, secret_ref),
+            "secret": True,
+            "secret_ref": secret_ref,
+        }
+    raise RunnerError(f"Action {action} requires --value or --secret-ref", status=2)
+
+
+def _resolve_step_value(step: dict[str, Any], runtime_config: dict[str, Any]) -> dict[str, Any]:
+    action = step.get("action")
+    if action not in VALUE_ACTIONS:
+        return {"value": None, "secret": False, "secret_ref": None}
+    value = step.get("value")
+    if isinstance(value, dict) and isinstance(value.get("secretRef"), str) and value["secretRef"]:
+        secret_ref = str(value["secretRef"])
+        return {
+            "value": _runtime_secret_value(runtime_config, secret_ref),
+            "secret": True,
+            "secret_ref": secret_ref,
+        }
+    if isinstance(value, str):
+        return {"value": value, "secret": False, "secret_ref": None}
+    raise RunnerError(f"Action {action} requires string value or value.secretRef", status=2)
+
+
+def _runtime_secret_value(runtime_config: dict[str, Any], secret_ref: str) -> str:
+    secrets = _mapping(runtime_config.get("secrets"))
+    secret_config = _mapping(secrets.get(secret_ref))
+    if not secret_config:
+        raise RunnerError(f"SecretRef {secret_ref} is not defined in runtime config secrets", status=2)
+    env_name = secret_config.get("env")
+    if not isinstance(env_name, str) or not env_name:
+        raise RunnerError(f"SecretRef {secret_ref} must reference an env secret", status=2)
+    value = os.environ.get(env_name)
+    if value is None:
+        raise RunnerError(f"Environment variable for secretRef {secret_ref} is not set", status=2)
+    return value
 
 
 def _deterministic_fixture_plan(goal: str) -> dict[str, Any]:
@@ -421,12 +579,12 @@ def _validate_executable_step(step: dict[str, Any]) -> None:
     target = step.get("target")
     if not isinstance(action, str) or not isinstance(target, str):
         raise RunnerError("Step requires action and target", status=2)
-    if action in VALUE_ACTIONS:
-        raise RunnerError(f"Action {action} requires value plumbing that is not implemented", status=2)
     if action not in SUPPORTED_ACTIONS:
         raise JsonRpcError(ERROR_INVALID_REQUEST, f"Unsupported action: {action}", {"action": action})
     if action in MUTATING_ACTIONS and not isinstance(step.get("postcondition"), dict):
         raise RunnerError("Mutating actions require postcondition", status=2)
+    if action in VALUE_ACTIONS and "value" not in step:
+        raise RunnerError(f"Action {action} requires value", status=2)
 
 
 def _execute_scenario_step(
@@ -435,13 +593,22 @@ def _execute_scenario_step(
     locators: dict[str, Any],
     step: dict[str, Any],
     entries: list[dict[str, Any]],
+    runtime_config: dict[str, Any] | None = None,
 ) -> None:
     _validate_executable_step(step)
     locator = _locator_for_target(locators, str(step["target"]))
+    resolved_value = _resolve_step_value(step, runtime_config or {})
     before = len(backend.actions)
     backend.find(locator)
-    _dispatch(backend, str(step["action"]), locator)
-    _apply_observed_transition(observed, locator, str(step["action"]))
+    _dispatch(
+        backend,
+        str(step["action"]),
+        locator,
+        value=resolved_value["value"],
+        secret=resolved_value["secret"],
+        secret_ref=resolved_value["secret_ref"],
+    )
+    _apply_observed_transition(observed, locator, str(step["action"]), value=resolved_value["value"])
     _append_action_entries(entries, backend.actions[before:], step)
     postcondition = _postcondition_from_step(step, locators)
     if postcondition is not None:
@@ -692,10 +859,14 @@ def _apply_observed_transition(
     observed: dict[str, Any],
     locator: dict[str, Any],
     action: str,
+    *,
+    value: str | None = None,
 ) -> None:
     target = _observed_target(observed, locator)
     if target is None:
         return
+    if action in VALUE_ACTIONS and value is not None:
+        target["value"] = value
     transition = _mapping(target.get(_transition_key(action)))
     state = _mapping(transition.get("state"))
     current_page = state.get("currentPage") or state.get("page")
@@ -806,7 +977,9 @@ def _target_matches_cleanup_match(target: dict[str, Any], match: dict[str, Any])
 def _transition_key(action: str) -> str:
     return {
         "click": "onClick",
+        "doubleClick": "onDoubleClick",
         "focus": "onFocus",
+        "rightClick": "onRightClick",
         "toggle": "onToggle",
     }.get(action, "")
 

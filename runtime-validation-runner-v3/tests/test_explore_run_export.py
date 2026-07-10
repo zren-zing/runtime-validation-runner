@@ -114,6 +114,14 @@ def fixture_payload() -> dict[str, object]:
                     "onClick": {"state": {"currentPage": "page.home"}},
                 },
                 {
+                    "testId": "profile.country",
+                    "role": "combobox",
+                    "page": "page.login",
+                    "visible": True,
+                    "enabled": True,
+                    "bounds": {"x": 10, "y": 110, "width": 160, "height": 30},
+                },
+                {
                     "testId": "page.home",
                     "role": "page",
                     "page": "page.home",
@@ -150,6 +158,15 @@ def locator_payload(*, locator_review: dict[str, object] | None = None) -> dict[
                     "review": review,
                 }
             },
+            "profile.country": {
+                "bridge": {
+                    "testId": "profile.country",
+                    "page": "page.login",
+                    "role": "combobox",
+                    "sensitive": False,
+                    "review": review,
+                }
+            },
             "page.home": {
                 "bridge": {
                     "testId": "page.home",
@@ -167,6 +184,7 @@ def runtime_payload() -> dict[str, object]:
         "apiVersion": "runtime-validation-runner-v3/v1",
         "kind": "RuntimeConfig",
         "metadata": {"env": "test"},
+        "secrets": {"LOGIN_PASSWORD": {"env": "RVR_TEST_LOGIN_PASSWORD"}},
         "evidence": {"mode": "redacted-summary"},
     }
 
@@ -863,7 +881,8 @@ def test_run_cleanup_without_satisfied_post_cleanup_or_final_assertion_fails(tmp
 def test_run_final_assertion_is_evaluated_against_fixture(tmp_path: Path) -> None:
     fixture = fixture_payload()
     elements = fixture["tree"]["elements"]  # type: ignore[index]
-    elements[2] = {**elements[2], "visible": False}  # type: ignore[index]
+    page_home = next(element for element in elements if element["testId"] == "page.home")  # type: ignore[index]
+    page_home["visible"] = False  # type: ignore[index]
     scenario = scenario_payload(
         steps=[
             {
@@ -906,6 +925,76 @@ def test_run_writes_result_json_with_release_ready_false_for_fixture(tmp_path: P
     assert result["status"] == "passed"
     assert result["proofMode"] == "fixture"
     assert result["releaseReady"] is False
+
+
+def test_run_executes_fixture_type_and_select_steps_with_values(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RVR_TEST_LOGIN_PASSWORD", "raw-password-value")
+    locators = locator_payload()
+    locators["locators"]["login.username"]["bridge"]["sensitive"] = True  # type: ignore[index]
+    scenario = scenario_payload(
+        steps=[
+            {
+                "action": "type",
+                "target": "login.username",
+                "value": {"secretRef": "LOGIN_PASSWORD"},
+                "postcondition": {
+                    "target": "login.username",
+                    "property": "focused",
+                    "equals": None,
+                },
+            },
+            {
+                "action": "select",
+                "target": "profile.country",
+                "value": "CN",
+                "postcondition": {
+                    "target": "profile.country",
+                    "property": "value",
+                    "equals": "CN",
+                },
+            },
+        ],
+        test_data={"ownership": {"prefix": "rvr-v3-"}},
+    )
+    scenario["finalStateAssertions"] = [
+        {"target": "profile.country", "property": "value", "equals": "CN"}
+    ]
+    root, scenario_path, locators_path, runtime, fixture, output_dir = arrange_root(
+        tmp_path,
+        scenario=scenario,
+        locators=locators,
+    )
+
+    assert run_scenario(root, scenario_path, locators_path, runtime, fixture, output_dir) == 0
+
+    trace_text = (latest_run(output_dir) / "trace.json").read_text(encoding="utf-8")
+    assert "raw-password-value" not in trace_text
+    trace = json.loads(trace_text)
+    assert trace["entries"][0] == {
+        "action": "type",
+        "postcondition": {
+            "equals": None,
+            "property": "focused",
+            "target": "login.username",
+        },
+        "secret": True,
+        "secretRef": "LOGIN_PASSWORD",
+        "target": "login.username",
+        "value": "[REDACTED_SECRET]",
+    }
+    assert trace["entries"][2] == {
+        "action": "select",
+        "postcondition": {
+            "equals": "CN",
+            "property": "value",
+            "target": "profile.country",
+        },
+        "target": "profile.country",
+        "value": "CN",
+    }
 
 
 def test_run_rejects_live_proof_mode_before_creating_output(tmp_path: Path) -> None:

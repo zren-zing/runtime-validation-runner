@@ -92,7 +92,10 @@ def runtime_payload() -> dict[str, Any]:
         "kind": "RuntimeConfig",
         "metadata": {"env": "test"},
         "evidence": {"mode": "redacted-summary"},
-        "secrets": {"API_TOKEN": {"key": "raw-runtime-key"}},
+        "secrets": {
+            "API_TOKEN": {"key": "raw-runtime-key"},
+            "LOGIN_USERNAME": {"env": "RVR_TEST_LOGIN_USERNAME"},
+        },
     }
 
 
@@ -281,6 +284,61 @@ def test_author_appends_action_entries_from_runner_act_trace(
         "reason": "Focus the visible username input.",
         "postcondition": next_focus_payload()["postcondition"],
     }
+
+
+def test_author_passes_value_action_options_to_runner_act(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, locators, runtime, fixture, output_dir = arrange_root(tmp_path)
+    captured: dict[str, Any] = {}
+    gate_trace = root / "gate-run" / "trace.json"
+    monkeypatch.setenv("RVR_TEST_LOGIN_USERNAME", "[configured]")
+    payload = {
+        "status": "next-action",
+        "action": "type",
+        "target": "login.username",
+        "reason": "Type the configured username.",
+        "value": {"secretRef": "LOGIN_USERNAME"},
+        "postcondition": {
+            "target": "login.username",
+            "property": "value",
+            "equals": "[configured]",
+        },
+    }
+
+    def fake_act(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        write_json(
+            gate_trace,
+            {
+                "apiVersion": "runtime-validation-runner-v3/v1",
+                "kind": "ActionTrace",
+                "runId": "gate-run",
+                "scenarioId": "act",
+                "status": "passed",
+                "proofMode": "fixture",
+                "entries": [
+                    {
+                        "action": "type",
+                        "target": "login.username",
+                        "value": "[REDACTED_SECRET]",
+                        "secret": True,
+                        "secretRef": "LOGIN_USERNAME",
+                    }
+                ],
+                "artifactHashes": {},
+            },
+        )
+        return {"runId": "gate-run", "tracePath": str(gate_trace)}
+
+    monkeypatch.setattr("rvr_v3.runner.act", fake_act)
+
+    run_author(root, locators, runtime, fixture, output_dir, [payload, complete_payload()])
+
+    assert captured["value"] is None
+    assert captured["secret_ref"] == "LOGIN_USERNAME"
+    assert captured["runtime_config"] == runtime.relative_to(root)
 
 
 def test_author_reobserves_after_action(tmp_path: Path) -> None:

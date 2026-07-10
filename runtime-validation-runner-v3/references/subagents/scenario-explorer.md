@@ -40,6 +40,9 @@ The SubAgent may:
 
 - Propose exactly one next action from the runner allowlist.
 - Propose a bridge target by logical locator key.
+- For `type`, provide either a non-secret string `value` or
+  `value.secretRef`; sensitive targets must use `secretRef`.
+- For `select`, provide a non-secret string `value`.
 - Propose a required postcondition.
 - Return `blocked` when the next action is ambiguous or unsafe.
 - Recommend `observe` when current state is stale or insufficient.
@@ -73,6 +76,25 @@ For a next action:
     "target": "login.username",
     "property": "focused",
     "equals": true
+  }
+}
+```
+
+For a value action:
+
+```json
+{
+  "status": "next-action",
+  "action": "type",
+  "target": "login.password",
+  "value": {
+    "secretRef": "LOGIN_PASSWORD"
+  },
+  "reason": "The password input is uniquely visible and enabled on page.login.",
+  "postcondition": {
+    "target": "login.password",
+    "property": "value",
+    "equals": "[configured]"
   }
 }
 ```
@@ -112,8 +134,8 @@ For a completed exploration:
 
 ## Command Plan Mapping
 
-- `next-action` maps to `rvr-v3 act` with `action`, `target`, and
-  `postcondition`.
+- `next-action` maps to `rvr-v3 act` with `action`, `target`,
+  value options when present, and `postcondition`.
 - `observe-required` maps to `rvr-v3 observe`.
 - `complete` maps to `rvr-v3 export`; include `trace` when known.
 - `blocked` does not map to a runner command.

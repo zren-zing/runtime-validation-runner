@@ -308,6 +308,38 @@ def test_fixture_click_changes_declared_state() -> None:
     ]
 
 
+def test_fixture_right_click_changes_declared_state() -> None:
+    payload = fixture_payload()
+    payload["targets"][1]["onRightClick"] = {"state": {"mode": "context-menu"}}
+    bridge = FixtureBridge(payload)
+
+    bridge.right_click({"testId": "login.submit", "page": "login"})
+
+    assert bridge.state() == {"mode": "context-menu", "attempts": 0}
+    assert bridge.actions == [
+        {
+            "action": "rightClick",
+            "target": "login.submit",
+        }
+    ]
+
+
+def test_fixture_double_click_changes_declared_state() -> None:
+    payload = fixture_payload()
+    payload["targets"][1]["onDoubleClick"] = {"state": {"mode": "opened"}}
+    bridge = FixtureBridge(payload)
+
+    bridge.double_click({"testId": "login.submit", "page": "login"})
+
+    assert bridge.state() == {"mode": "opened", "attempts": 0}
+    assert bridge.actions == [
+        {
+            "action": "doubleClick",
+            "target": "login.submit",
+        }
+    ]
+
+
 def test_fixture_type_records_redacted_secret_marker_not_secret_value() -> None:
     bridge = FixtureBridge(fixture_payload())
 
@@ -743,6 +775,73 @@ async def test_bridge_client_action_methods_match_bridge_backend_shape(monkeypat
     assert sent["method"] == "rvr.click"
     assert sent["params"] == {
         "locator": {"testId": "login.submit"},
+        "bridgeSessionId": "session-1",
+        "windowBinding": "window-1",
+    }
+
+
+@pytest.mark.asyncio
+async def test_bridge_client_drag_sends_delta_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RVR_BRIDGE_TOKEN", "token-1")
+    factory = MemoryTransportFactory([
+        make_success(1, {"bridgeSessionId": "session-1", "windowBinding": "window-1", "ok": True}),
+    ])
+    client = BridgeClient(
+        "ws://127.0.0.1:19001",
+        token_env="RVR_BRIDGE_TOKEN",
+        bridge_session_id="session-1",
+        window_binding="window-1",
+        transport_factory=factory,
+    )
+
+    result = await client.drag({"testId": "captcha.slider.handle"}, delta_x=120, delta_y=0)
+
+    assert result["ok"] is True
+    assert factory.transport is not None
+    sent = json.loads(factory.transport.sent[0])
+    assert sent["method"] == "rvr.drag"
+    assert sent["params"] == {
+        "locator": {"testId": "captcha.slider.handle"},
+        "deltaX": 120,
+        "deltaY": 0,
+        "bridgeSessionId": "session-1",
+        "windowBinding": "window-1",
+    }
+
+
+@pytest.mark.parametrize(
+    ("method_name", "bridge_method"),
+    (
+        ("right_click", "rvr.rightClick"),
+        ("double_click", "rvr.doubleClick"),
+    ),
+)
+@pytest.mark.asyncio
+async def test_bridge_client_extended_pointer_methods_match_bridge_backend_shape(
+    monkeypatch: pytest.MonkeyPatch,
+    method_name: str,
+    bridge_method: str,
+) -> None:
+    monkeypatch.setenv("RVR_BRIDGE_TOKEN", "token-1")
+    factory = MemoryTransportFactory([
+        make_success(1, {"bridgeSessionId": "session-1", "windowBinding": "window-1", "ok": True}),
+    ])
+    client = BridgeClient(
+        "ws://127.0.0.1:19001",
+        token_env="RVR_BRIDGE_TOKEN",
+        bridge_session_id="session-1",
+        window_binding="window-1",
+        transport_factory=factory,
+    )
+
+    result = await getattr(client, method_name)({"testId": "device.tree.node.first"})
+
+    assert result["ok"] is True
+    assert factory.transport is not None
+    sent = json.loads(factory.transport.sent[0])
+    assert sent["method"] == bridge_method
+    assert sent["params"] == {
+        "locator": {"testId": "device.tree.node.first"},
         "bridgeSessionId": "session-1",
         "windowBinding": "window-1",
     }

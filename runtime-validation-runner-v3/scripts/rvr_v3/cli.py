@@ -160,6 +160,11 @@ def add_act_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--locators")
     parser.add_argument("--target")
     parser.add_argument("--action")
+    parser.add_argument("--value")
+    parser.add_argument("--secret-ref")
+    parser.add_argument("--runtime-config")
+    parser.add_argument("--delta-x", type=float, default=0)
+    parser.add_argument("--delta-y", type=float, default=0)
     parser.add_argument("--postcondition")
     parser.add_argument("--output-dir")
     parser.add_argument("--fixture")
@@ -412,6 +417,11 @@ def handle_act(args: argparse.Namespace) -> int:
             window_binding=args.window_binding,
             output_dir=args.output_dir,
             postcondition=args.postcondition,
+            delta_x=args.delta_x,
+            delta_y=args.delta_y,
+            value=args.value,
+            secret_ref=args.secret_ref,
+            runtime_config=args.runtime_config,
         )
     except Exception as error:
         return print_runner_error(error, as_json=args.as_json, command="act")

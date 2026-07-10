@@ -84,9 +84,17 @@ Responsibilities:
 - Execute the action.
 - Verify the declared postcondition.
 - Write a single-step trace.
+- In live bridge mode, collect redacted app log/API feedback when configured and
+  include it in the action evidence.
 
 `act` is the debugging surface for the observe-plan-act loop. It should not run
 multi-step scenarios.
+
+Supported actions are `click`, `rightClick`, `doubleClick`, `drag`, `toggle`,
+`focus`, `type`, and `select`. `type` and `select` require value input through
+`--value`; `type` may use `--secret-ref <NAME>` with `--runtime-config` so the
+runner resolves the value from the configured environment secret while traces
+record only the `secretRef` and redacted marker.
 
 ## bootstrap-locators
 
@@ -126,11 +134,18 @@ Responsibilities:
 - Send only sanitized observations and trace summaries to `scenario-explorer`.
 - Validate every SubAgent JSON object with the contract layer.
 - Execute `act`, `observe`, and `export` command plans through runner/export gates.
+- Treat natural-language goals as incomplete descriptions. The author loop must
+  observe the current state, handle known intermediate branches, execute one
+  bounded action, inspect bridge plus log/API feedback, and then decide the next
+  step or stop as blocked.
 - After export, request `safety-reviewer`, write a hash-bound
   `safety-review-report.json`, then run `prove-locators` against the generated
   scenario and locator drafts with the same fixture only when safety status is
   `passed`.
 - Return `proofPath` for the generated fixture uniqueness proof.
+- Report a consolidation decision after authoring. When the trace succeeded,
+  safety review passed, and locator uniqueness proof exists, return a recommendation to solidify the path with `rvr-v3 review` and include the
+  generated scenario, locators, trace, safety report, and proof paths. When any gate is missing or failed, return the blocking reasons instead of silently continuing exploration.
 - If safety review fails, stop and write a diagnosis-ready safety failure
   artifact instead of continuing to uniqueness proof or review.
 - If proof generation fails, stop and write a diagnosis-ready uniqueness
@@ -181,6 +196,8 @@ Responsibilities:
 - Validate before execution.
 - Execute step-by-step through the bridge.
 - Record result JSON, action trace, and evidence.
+- For live proof, record the bridge state/tree, action result, redacted log
+  tail, and relevant API outcome for each mutating step when available.
 - Run cleanup or final-state assertions for write scenarios.
 - Write `releaseReady: false` for fixture proof.
 - Write `releaseReady: true` only for passed live proof bound to the current
@@ -289,6 +306,9 @@ Responsibilities:
 - Require postconditions for every mutating action.
 - Require cleanup or final-state assertions for write scenarios.
 - Verify bridge locator page scope.
+- Prefer reviewed action locators that include `testId`, `role`, and `page`;
+  reject or diagnose ambiguous duplicate-`testId` locators instead of silently
+  choosing one target.
 - Verify locator uniqueness against fixture or live bridge evidence.
 - Write `review.state: reviewed`, `reviewer`, and `reviewedAt`.
 

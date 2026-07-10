@@ -48,6 +48,11 @@ class FakeBridgeServer:
         self.transports: list[FakeTransport] = []
         self.current_page = "page.login"
         self.focused = False
+        self.dragged = False
+        self.right_clicked = False
+        self.double_clicked = False
+        self.typed_value: str | None = None
+        self.selected_value: str | None = None
 
     async def transport_factory(self, _url: str, _headers: dict[str, str]) -> FakeTransport:
         transport = FakeTransport(self.response_for_request)
@@ -83,6 +88,21 @@ class FakeBridgeServer:
             result = self._state()
         elif method == "rvr.click":
             self.current_page = "page.home"
+            result = self._state()
+        elif method == "rvr.drag":
+            self.dragged = True
+            result = self._state()
+        elif method == "rvr.type":
+            self.typed_value = str(params["value"])
+            result = self._state()
+        elif method == "rvr.select":
+            self.selected_value = str(params["value"])
+            result = self._state()
+        elif method == "rvr.rightClick":
+            self.right_clicked = True
+            result = self._state()
+        elif method == "rvr.doubleClick":
+            self.double_clicked = True
             result = self._state()
         elif method == "rvr.property":
             result = self._property(params["locator"], str(params["name"]))
@@ -121,6 +141,16 @@ class FakeBridgeServer:
         test_id = locator.get("testId")
         if name == "focused" and test_id == "login.username":
             return self.focused
+        if name == "value" and test_id == "login.username":
+            return "dragged" if self.dragged else "idle"
+        if name == "text" and test_id == "login.username":
+            if self.double_clicked:
+                return "double-clicked"
+            if self.right_clicked:
+                return "right-clicked"
+            return "idle"
+        if name == "value" and test_id == "profile.country":
+            return self.selected_value
         if name == "visible" and test_id == "page.home":
             return self.current_page == "page.home"
         return None
@@ -178,6 +208,15 @@ def locator_payload() -> dict[str, object]:
                     "testId": "login.submit",
                     "page": "page.login",
                     "role": "button",
+                    "review": review,
+                }
+            },
+            "profile.country": {
+                "bridge": {
+                    "testId": "profile.country",
+                    "page": "page.login",
+                    "role": "combobox",
+                    "sensitive": False,
                     "review": review,
                 }
             },
@@ -261,6 +300,7 @@ def runtime_payload() -> dict[str, object]:
         "apiVersion": "runtime-validation-runner-v3/v1",
         "kind": "RuntimeConfig",
         "metadata": {"env": "live-test"},
+        "secrets": {"LOGIN_PASSWORD": {"env": "RVR_TEST_LOGIN_PASSWORD"}},
         "evidence": {"mode": "redacted-summary"},
     }
 
@@ -440,6 +480,157 @@ def test_act_can_use_live_bridge_url_and_token_env(
     assert methods == ["rvr.find", "rvr.focus", "rvr.property", "rvr.wait", "rvr.state"]
     assert all(request["params"]["bridgeSessionId"] == "session-live" for request in server.requests)
     assert all(request["params"]["windowBinding"] == "window-live" for request in server.requests)
+
+
+def test_act_can_dispatch_live_drag_with_delta(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, _scenario, locators, _runtime, output_dir = arrange_root(tmp_path)
+    server = FakeBridgeServer()
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+
+    assert main(
+        [
+            "act",
+            *live_options(root, output_dir),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--target",
+            "login.username",
+            "--action",
+            "drag",
+            "--delta-x",
+            "120",
+            "--postcondition",
+            str(write_json(
+                root / "postcondition.json",
+                {"target": "login.username", "property": "value", "equals": "dragged"},
+            ).relative_to(root)),
+        ]
+    ) == 0
+
+    drag_request = next(request for request in server.requests if request["method"] == "rvr.drag")
+    assert drag_request["params"]["locator"]["testId"] == "login.username"
+    assert drag_request["params"]["deltaX"] == 120
+    assert drag_request["params"]["deltaY"] == 0
+
+
+@pytest.mark.parametrize(
+    ("action", "method", "expected_text"),
+    (
+        ("rightClick", "rvr.rightClick", "right-clicked"),
+        ("doubleClick", "rvr.doubleClick", "double-clicked"),
+    ),
+)
+def test_act_can_dispatch_live_extended_pointer_action(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    method: str,
+    expected_text: str,
+) -> None:
+    root, _scenario, locators, _runtime, output_dir = arrange_root(tmp_path)
+    server = FakeBridgeServer()
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+
+    assert main(
+        [
+            "act",
+            *live_options(root, output_dir),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--target",
+            "login.username",
+            "--action",
+            action,
+            "--postcondition",
+            str(write_json(
+                root / "postcondition.json",
+                {"target": "login.username", "property": "text", "equals": expected_text},
+            ).relative_to(root)),
+        ]
+    ) == 0
+
+    action_request = next(request for request in server.requests if request["method"] == method)
+    assert action_request["params"]["locator"]["testId"] == "login.username"
+
+
+def test_act_can_dispatch_live_type_with_secret_ref(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, _scenario, locators, runtime, output_dir = arrange_root(tmp_path)
+    server = FakeBridgeServer()
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+    monkeypatch.setenv("RVR_TEST_LOGIN_PASSWORD", "raw-password-value")
+
+    assert main(
+        [
+            "act",
+            *live_options(root, output_dir),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--target",
+            "login.username",
+            "--action",
+            "type",
+            "--secret-ref",
+            "LOGIN_PASSWORD",
+            "--runtime-config",
+            str(runtime.relative_to(root)),
+            "--postcondition",
+            str(write_json(
+                root / "postcondition.json",
+                {"target": "login.username", "property": "focused", "equals": False},
+            ).relative_to(root)),
+        ]
+    ) == 0
+
+    type_request = next(request for request in server.requests if request["method"] == "rvr.type")
+    assert type_request["params"]["locator"]["testId"] == "login.username"
+    assert type_request["params"]["value"] == "raw-password-value"
+    assert type_request["params"]["secret"] is True
+    trace_text = (latest_run(output_dir) / "trace.json").read_text(encoding="utf-8")
+    assert "raw-password-value" not in trace_text
+    assert "LOGIN_PASSWORD" in trace_text
+
+
+def test_act_can_dispatch_live_select_with_value(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, _scenario, locators, _runtime, output_dir = arrange_root(tmp_path)
+    server = FakeBridgeServer()
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+
+    assert main(
+        [
+            "act",
+            *live_options(root, output_dir),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--target",
+            "profile.country",
+            "--action",
+            "select",
+            "--value",
+            "CN",
+            "--postcondition",
+            str(write_json(
+                root / "postcondition.json",
+                {"target": "profile.country", "property": "value", "equals": "CN"},
+            ).relative_to(root)),
+        ]
+    ) == 0
+
+    select_request = next(request for request in server.requests if request["method"] == "rvr.select")
+    assert select_request["params"]["locator"]["testId"] == "profile.country"
+    assert select_request["params"]["value"] == "CN"
 
 
 def test_run_can_write_live_success_record(

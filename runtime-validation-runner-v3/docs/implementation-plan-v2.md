@@ -604,9 +604,9 @@ sanitized fixture state evidence; `act` resolves logical targets through
 postconditions for mutating actions, and writes a passed fixture trace when the
 postcondition succeeds. CLI options are scoped per command, runtime JSON rejects
 duplicate keys, JSON error output is sanitized, and state redaction covers
-common secret key variants. `type` and `select` are deliberately rejected until
-value plumbing is designed in a later task, avoiding silent empty-input
-actions. Final verification passed with 19 Task 6 tests and 119 full v3 tests.
+common secret key variants. A later repair added explicit `type`/`select` value
+plumbing through `--value` and `--secret-ref`, avoiding silent empty-input
+actions while preserving redacted traces.
 
 ## Task 7: Explore And Run
 
@@ -1245,9 +1245,10 @@ click
 toggle
 ```
 
-`type` and `select` remain invalid SubAgent next actions until runner value
-plumbing is implemented. This prevents a validated command plan from naming an
-action that the runner will reject later.
+`type` and `select` are valid SubAgent next actions only when the bounded
+contract includes the required value shape. `type` accepts non-secret string
+values or `value.secretRef`; sensitive targets must use `secretRef`. `select`
+accepts non-secret string values.
 
 - [x] **Step 3: Align docs with executable contracts**
 

@@ -71,8 +71,28 @@ class BridgeClient:
     async def click(self, locator: dict[str, Any]) -> dict[str, Any]:
         return _require_mapping(await self.call("rvr.click", {"locator": locator}))
 
+    async def right_click(self, locator: dict[str, Any]) -> dict[str, Any]:
+        return _require_mapping(await self.call("rvr.rightClick", {"locator": locator}))
+
+    async def double_click(self, locator: dict[str, Any]) -> dict[str, Any]:
+        return _require_mapping(await self.call("rvr.doubleClick", {"locator": locator}))
+
     async def type(self, locator: dict[str, Any], value: str, secret: bool = False) -> dict[str, Any]:
         return _require_mapping(await self.call("rvr.type", {"locator": locator, "value": value, "secret": secret}))
+
+    async def drag(
+        self,
+        locator: dict[str, Any],
+        *,
+        delta_x: int | float,
+        delta_y: int | float = 0,
+    ) -> dict[str, Any]:
+        return _require_mapping(
+            await self.call(
+                "rvr.drag",
+                {"locator": locator, "deltaX": delta_x, "deltaY": delta_y},
+            )
+        )
 
     async def focus(self, locator: dict[str, Any]) -> dict[str, Any]:
         return _require_mapping(await self.call("rvr.focus", {"locator": locator}))
@@ -210,6 +230,9 @@ def _requires_binding_evidence(method: str) -> bool:
     return method in {
         "rvr.state",
         "rvr.click",
+        "rvr.rightClick",
+        "rvr.doubleClick",
+        "rvr.drag",
         "rvr.type",
         "rvr.focus",
         "rvr.select",

@@ -27,7 +27,7 @@ _ACTION_KEYS_TO_PRESERVE = (
     "notFoundOk",
     "postcondition",
 )
-_AUTHORING_ACTIONS = {"click", "focus", "toggle"}
+_AUTHORING_ACTIONS = {"click", "focus", "select", "toggle", "type"}
 _LOCATOR_CONTEXT_KEYS = ("role", "page", "name")
 
 
@@ -105,6 +105,9 @@ def _scenario_steps(trace: dict[str, Any]) -> list[dict[str, Any]]:
             for key in _ACTION_KEYS_TO_PRESERVE
             if key in entry
         }
+        secret_ref = entry.get("secretRef")
+        if isinstance(secret_ref, str) and secret_ref:
+            step["value"] = {"secretRef": secret_ref}
         if "postcondition" not in step:
             condition = _next_wait_condition(entries, index)
             if condition is not None:

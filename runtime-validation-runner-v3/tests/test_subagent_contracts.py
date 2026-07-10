@@ -117,21 +117,68 @@ def test_scenario_explorer_next_action_translates_to_act_plan() -> None:
     }
 
 
-@pytest.mark.parametrize("action", ["type", "select"])
-def test_scenario_explorer_rejects_unsupported_runner_action(action: str) -> None:
+def test_scenario_explorer_type_action_translates_value_to_act_plan() -> None:
     payload = {
         "status": "next-action",
-        "action": action,
+        "action": "type",
         "target": "login.username",
         "reason": "Username input is visible and enabled.",
+        "value": {"secretRef": "LOGIN_USERNAME"},
         "postcondition": {
             "target": "login.username",
             "property": "value",
-            "equals": "alice",
+            "equals": "[configured]",
         },
     }
 
-    with pytest.raises(ContractError, match="Unsupported scenario-explorer action"):
+    plan = command_plan_from_subagent_output("scenario-explorer", payload)
+
+    assert plan["requiredOptions"] == {
+        "action": "type",
+        "target": "login.username",
+        "value": {"secretRef": "LOGIN_USERNAME"},
+        "postcondition": {
+            "target": "login.username",
+            "property": "value",
+            "equals": "[configured]",
+        },
+    }
+
+
+def test_scenario_explorer_select_action_translates_value_to_act_plan() -> None:
+    payload = {
+        "status": "next-action",
+        "action": "select",
+        "target": "profile.country",
+        "reason": "Country selector is visible and enabled.",
+        "value": "CN",
+        "postcondition": {
+            "target": "profile.country",
+            "property": "value",
+            "equals": "CN",
+        },
+    }
+
+    plan = command_plan_from_subagent_output("scenario-explorer", payload)
+
+    assert plan["requiredOptions"]["value"] == "CN"
+
+
+def test_scenario_explorer_type_rejects_literal_secret_value() -> None:
+    payload = {
+        "status": "next-action",
+        "action": "type",
+        "target": "login.password",
+        "reason": "Password input is visible and enabled.",
+        "value": "raw-password",
+        "postcondition": {
+            "target": "login.password",
+            "property": "value",
+            "equals": "raw-password",
+        },
+    }
+
+    with pytest.raises(ContractError, match="type action value must use secretRef"):
         validate_subagent_output("scenario-explorer", payload)
 
 

@@ -11,7 +11,7 @@ REDACTED_SECRET_MARKER = "[REDACTED_SECRET]"
 
 _SENSITIVE_FIELD_NAMES = {"password", "pin", "secretvalue", "token", "api_key", "apikey"}
 _SECRET_VALUE_FIELD_NAMES = {"value", "text", "input"}
-_SAFE_SECRET_CONTEXT_FIELDS = {"action", "target"}
+_SAFE_SECRET_CONTEXT_FIELDS = {"action", "reason", "target"}
 
 
 def write_trace(
@@ -81,7 +81,7 @@ def _redact_value(value: Any, *, secret_context: bool = False, field_name: str =
         return {
             key: _redact_value(
                 item,
-                secret_context=current_secret,
+                secret_context=current_secret and str(key) not in {"condition", "postcondition"},
                 field_name=str(key),
             )
             for key, item in value.items()
