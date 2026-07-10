@@ -1,4 +1,4 @@
-# Client Automation SubAgent Review Status
+﻿# Client Automation SubAgent Review Status
 
 Status: Draft
 Date: 2026-07-02
@@ -25,7 +25,7 @@ names, executable paths, window titles, and consumer-specific business terms.
 | Mapper feedback | `apply-feedback` dropped scenario step, status, severity, hints, evidence, and window binding context. | Generated map patches now preserve those fields for reviewable mapper follow-up. |
 | Mapper vision boundary | `discover-vision` accepted artifact payloads without proving target-window ownership. | Visual artifact payloads now fail when `windowBindingId` is missing or mismatched with the selected window binding. |
 | Mapper business inference | Executable inference used hard-coded application-like domain rules. | Inference now requires domain rules from fixture/captured metadata and emits an explicit review question when none match. |
-| Real-client issue log | The log omitted current live vision, WindowBinding, and reviewed-domain gaps. | `docs/client-automation-real-client-issues.md` now includes RC-018 through RC-020 and updated statuses. |
+| Real-client issue log | The log omitted current live vision, WindowBinding, and reviewed-domain gaps. | `client-automation/docs/client-automation-real-client-issues.md` now includes RC-018 through RC-020 and updated statuses. |
 
 ## Still Open
 
@@ -44,8 +44,8 @@ names, executable paths, window titles, and consumer-specific business terms.
 Targeted tests added and run during this pass:
 
 ```powershell
-pytest client-automation-testing\tests\test_client_automation_coverage.py -q
-pytest client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_apply_feedback_writes_reviewable_map_patch client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_apply_feedback_preserves_execution_context_for_mapper_followup client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_discover_vision_fixture_success client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_discover_vision_rejects_artifact_from_different_window_binding client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_discover_vision_rejects_artifact_without_window_binding client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_discover_vision_rejects_restricted_artifact_without_debug_retention client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_discover_vision_debug_retention_allows_restricted_artifact -q
-pytest client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_infer_business_combines_uia_and_vision_evidence_for_review client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_infer_business_asks_disambiguation_when_domains_conflict client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_infer_business_requires_configured_domain_rules -q
+pytest client-automation\client-automation-testing\tests\test_client_automation_coverage.py -q
+pytest client-automation\client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_apply_feedback_writes_reviewable_map_patch client-automation\client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_apply_feedback_preserves_execution_context_for_mapper_followup client-automation\client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_discover_vision_fixture_success client-automation\client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_discover_vision_rejects_artifact_from_different_window_binding client-automation\client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_discover_vision_rejects_artifact_without_window_binding client-automation\client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_discover_vision_rejects_restricted_artifact_without_debug_retention client-automation\client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_discover_vision_debug_retention_allows_restricted_artifact -q
+pytest client-automation\client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_infer_business_combines_uia_and_vision_evidence_for_review client-automation\client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_infer_business_asks_disambiguation_when_domains_conflict client-automation\client-automation-mapper\tests\test_client_automation_mapper_cli.py::test_infer_business_requires_configured_domain_rules -q
 ```
 

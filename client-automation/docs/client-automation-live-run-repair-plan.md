@@ -1,4 +1,4 @@
-# Client Automation Live Execution And Map Repair Plan
+﻿# Client Automation Live Execution And Map Repair Plan
 
 Status: Accepted implementation scope
 Date: 2026-07-02
@@ -48,7 +48,7 @@ the full target behavior described here.
 Testing live execution:
 
 ```powershell
-python client-automation-testing/scripts/client_automation_testing.py run `
+python client-automation/client-automation-testing/scripts/client_automation_testing.py run `
   --automation-root <root> `
   --scenario <scenario-yaml> `
   --environment local `
@@ -60,7 +60,7 @@ python client-automation-testing/scripts/client_automation_testing.py run `
 Mapper feedback repair:
 
 ```powershell
-python client-automation-mapper/scripts/client_automation_mapper.py apply-feedback `
+python client-automation/client-automation-mapper/scripts/client_automation_mapper.py apply-feedback `
   --automation-root <root> `
   --feedback <map-feedback.json> `
   --output <map-patch.json>
@@ -69,7 +69,7 @@ python client-automation-mapper/scripts/client_automation_mapper.py apply-feedba
 Mapper targeted state capture:
 
 ```powershell
-python client-automation-mapper/scripts/client_automation_mapper.py capture-state `
+python client-automation/client-automation-mapper/scripts/client_automation_mapper.py capture-state `
   --automation-root <root> `
   --fixture <state-fixture.json> `
   --reason <reason> `

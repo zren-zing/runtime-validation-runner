@@ -1,4 +1,4 @@
-# Client Automation Mapper Design
+﻿# Client Automation Mapper Design
 
 Status: Draft
 Date: 2026-07-01
@@ -94,7 +94,7 @@ All lanes are part of the target skill, not separate future versions.
 2. Discover UIA candidates:
 
    ```powershell
-   python client-automation-mapper/scripts/client_automation_mapper.py discover-uia `
+   python client-automation/client-automation-mapper/scripts/client_automation_mapper.py discover-uia `
      --exe <client-executable> `
      --window-title <target-window-title> `
      --output scripts/client-automation/evidence/uia-discovery.json
@@ -103,7 +103,7 @@ All lanes are part of the target skill, not separate future versions.
 3. Inspect candidates:
 
    ```powershell
-   python client-automation-mapper/scripts/client_automation_mapper.py doctor `
+   python client-automation/client-automation-mapper/scripts/client_automation_mapper.py doctor `
      --discovery scripts/client-automation/evidence/uia-discovery.json `
      --query login
    ```
@@ -113,7 +113,7 @@ All lanes are part of the target skill, not separate future versions.
 5. Assess UIA coverage:
 
    ```powershell
-  python client-automation-mapper/scripts/client_automation_mapper.py assess-uia-coverage `
+  python client-automation/client-automation-mapper/scripts/client_automation_mapper.py assess-uia-coverage `
      --automation-root scripts/client-automation `
      --scenario scripts/client-automation/scenarios/smoke.yaml `
      --window-binding build/client-automation/<run-id>/window-binding.json `
@@ -123,7 +123,7 @@ All lanes are part of the target skill, not separate future versions.
 6. If UIA coverage is incomplete, discover visual fallback candidates:
 
    ```powershell
-   python client-automation-mapper/scripts/client_automation_mapper.py discover-vision `
+   python client-automation/client-automation-mapper/scripts/client_automation_mapper.py discover-vision `
      --automation-root scripts/client-automation `
      --window-binding build/client-automation/<run-id>/window-binding.json `
      --output build/client-automation/<run-id>/vision-discovery.json
@@ -132,7 +132,7 @@ All lanes are part of the target skill, not separate future versions.
 7. Validate maps and fallbacks:
 
    ```powershell
-   python client-automation-mapper/scripts/client_automation_mapper.py validate `
+   python client-automation/client-automation-mapper/scripts/client_automation_mapper.py validate `
      --automation-root scripts/client-automation
    ```
 
@@ -241,7 +241,7 @@ Rules:
 Command:
 
 ```powershell
-python client-automation-mapper/scripts/client_automation_mapper.py discover-uia `
+python client-automation/client-automation-mapper/scripts/client_automation_mapper.py discover-uia `
   --automation-root scripts/client-automation `
   --exe <client-executable> `
   --window-title <target-window-title>
@@ -274,7 +274,7 @@ mode.
 Command:
 
 ```powershell
-python client-automation-mapper/scripts/client_automation_mapper.py discover-vision `
+python client-automation/client-automation-mapper/scripts/client_automation_mapper.py discover-vision `
   --automation-root scripts/client-automation `
   --window-binding build/client-automation/<run-id>/window-binding.json `
   --output scripts/client-automation/evidence/vision-discovery.json
@@ -309,7 +309,7 @@ region, and layout signals. Neither signal is trusted alone.
 Command:
 
 ```powershell
-python client-automation-mapper/scripts/client_automation_mapper.py infer-business `
+python client-automation/client-automation-mapper/scripts/client_automation_mapper.py infer-business `
   --automation-root scripts/client-automation `
   --fixture scripts/client-automation/evidence/captured-state.json `
   --output scripts/client-automation/evidence/business-inference.json
@@ -464,7 +464,7 @@ Policy:
 Review command:
 
 ```powershell
-python client-automation-mapper/scripts/client_automation_mapper.py mark-reviewed `
+python client-automation/client-automation-mapper/scripts/client_automation_mapper.py mark-reviewed `
   --automation-root scripts/client-automation `
   --target login.submit.button `
   --lane uia
@@ -508,7 +508,7 @@ does not expose enough stable automation properties for a flow or scenario.
 Command:
 
 ```powershell
-python client-automation-mapper/scripts/client_automation_mapper.py assess-uia-coverage `
+python client-automation/client-automation-mapper/scripts/client_automation_mapper.py assess-uia-coverage `
   --automation-root scripts/client-automation `
   --scenario scripts/client-automation/scenarios/records.yaml `
   --window-binding build/client-automation/<run-id>/window-binding.json `
@@ -580,7 +580,7 @@ fingerprint, binding, or schema version changes.
 Command:
 
 ```powershell
-python client-automation-mapper/scripts/client_automation_mapper.py validate-vision `
+python client-automation/client-automation-mapper/scripts/client_automation_mapper.py validate-vision `
   --automation-root scripts/client-automation `
   --discovery build/client-automation/<run-id>/vision-discovery.json
 ```
@@ -606,7 +606,7 @@ Doctor is the primary DX surface.
 Command:
 
 ```powershell
-python client-automation-mapper/scripts/client_automation_mapper.py doctor `
+python client-automation/client-automation-mapper/scripts/client_automation_mapper.py doctor `
   --automation-root scripts/client-automation `
   --target login.submit.button
 ```
