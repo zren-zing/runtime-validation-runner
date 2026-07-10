@@ -705,12 +705,15 @@ def _verify_postcondition(
         "property": property_name,
         "equals": condition.get("equals"),
     }
-    actual = _observed_property(backend, observed, target, property_name)
-    if actual != condition.get("equals"):
-        raise RunnerError("Postcondition not satisfied", status=1)
     if isinstance(backend, BridgeBackend):
         backend.wait(bridge_wait_condition)
+        actual = _observed_property(backend, observed, target, property_name)
+        if actual != condition.get("equals"):
+            raise RunnerError("Postcondition not satisfied", status=1)
     else:
+        actual = _observed_property(backend, observed, target, property_name)
+        if actual != condition.get("equals"):
+            raise RunnerError("Postcondition not satisfied", status=1)
         entries.append({"action": "wait", "condition": wait_condition})
 
 

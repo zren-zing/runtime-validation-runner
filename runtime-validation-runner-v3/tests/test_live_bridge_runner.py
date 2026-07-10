@@ -47,6 +47,8 @@ class FakeBridgeServer:
         self.requests: list[dict[str, Any]] = []
         self.transports: list[FakeTransport] = []
         self.current_page = "page.login"
+        self.defer_click_page_transition = False
+        self.pending_home_transition = False
         self.focused = False
         self.dragged = False
         self.right_clicked = False
@@ -87,7 +89,10 @@ class FakeBridgeServer:
             self.focused = True
             result = self._state()
         elif method == "rvr.click":
-            self.current_page = "page.home"
+            if self.defer_click_page_transition:
+                self.pending_home_transition = True
+            else:
+                self.current_page = "page.home"
             result = self._state()
         elif method == "rvr.drag":
             self.dragged = True
@@ -156,6 +161,13 @@ class FakeBridgeServer:
         return None
 
     def _wait(self, condition: dict[str, Any]) -> dict[str, Any]:
+        if (
+            self.pending_home_transition
+            and condition["target"].get("testId") == "page.home"
+            and condition["property"] == "visible"
+        ):
+            self.current_page = "page.home"
+            self.pending_home_transition = False
         assert self._property(condition["target"], str(condition["property"])) == condition["equals"]
         return self._state()
 
@@ -477,7 +489,7 @@ def test_act_can_use_live_bridge_url_and_token_env(
     ) == 0
 
     methods = [request["method"] for request in server.requests]
-    assert methods == ["rvr.find", "rvr.focus", "rvr.property", "rvr.wait", "rvr.state"]
+    assert methods == ["rvr.find", "rvr.focus", "rvr.wait", "rvr.property", "rvr.state"]
     assert all(request["params"]["bridgeSessionId"] == "session-live" for request in server.requests)
     assert all(request["params"]["windowBinding"] == "window-live" for request in server.requests)
 
@@ -667,6 +679,37 @@ def test_run_can_write_live_success_record(
     assert result["releaseReady"] is True
     assert result["scenarioHash"] == _canonical_digest(_scenario_hash_payload(scenario_doc))
     assert result["locatorHash"] == _canonical_digest(locator_doc)
+
+
+def test_live_run_waits_before_failing_page_transition_postcondition(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, scenario, locators, runtime, output_dir = arrange_root(tmp_path)
+    server = FakeBridgeServer()
+    server.defer_click_page_transition = True
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+
+    assert main(
+        [
+            "run",
+            *live_options(root, output_dir),
+            "--scenario",
+            str(scenario.relative_to(root)),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--runtime-config",
+            str(runtime.relative_to(root)),
+            "--proof-mode",
+            "live",
+        ]
+    ) == 0
+
+    methods = [request["method"] for request in server.requests]
+    assert "rvr.wait" in methods
+    result = read_json(latest_run(output_dir) / "result.json")
+    assert result["executionStatus"] == "passed"
 
 
 def test_live_run_rejects_cleanup_delete_before_release_ready(

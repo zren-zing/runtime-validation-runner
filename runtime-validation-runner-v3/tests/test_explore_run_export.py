@@ -1207,6 +1207,38 @@ def test_export_writes_generated_locator_suggestions(tmp_path: Path) -> None:
     assert locators["locators"]["page.home"]["bridge"]["review"]["state"] == "generated"
 
 
+def test_export_merges_locator_context_from_later_postcondition(tmp_path: Path) -> None:
+    root = tmp_path / "automation"
+    trace = write_export_trace(
+        root,
+        entries=[
+            {"action": "type", "target": "login.username", "value": "fixture-user"},
+            {
+                "action": "wait",
+                "condition": {
+                    "target": "login.username",
+                    "property": "visible",
+                    "equals": True,
+                    "role": "qquicktextinput",
+                    "page": "page.login",
+                },
+            },
+        ],
+    )
+    output_dir = root / "generated"
+
+    assert run_export(root, trace, output_dir) == 0
+
+    _scenario_path, locators_path, _manifest_path = export_paths(output_dir)
+    locators = yaml.safe_load(locators_path.read_text(encoding="utf-8"))
+    assert locators["locators"]["login.username"]["bridge"] == {
+        "testId": "login.username",
+        "role": "qquicktextinput",
+        "page": "page.login",
+        "review": {"state": "generated", "reviewer": "generator"},
+    }
+
+
 def test_export_references_restricted_evidence_without_embedding_raw_content(tmp_path: Path) -> None:
     root = tmp_path / "automation"
     restricted = root / "build" / "rvr-v3" / "run-for-export" / "restricted" / "tree.json"

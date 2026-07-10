@@ -32,11 +32,11 @@ _ACTION_ROLES: dict[str, set[str]] = {
     "click": {"button", "checkbox", "link", "menuitem", "option", "radio", "tab"},
     "doubleClick": {"button", "checkbox", "link", "menuitem", "option", "radio", "row", "tab", "treeitem"},
     "drag": {"slider"},
-    "focus": {"combobox", "input", "password", "searchbox", "textbox"},
+    "focus": {"combobox", "input", "password", "qquicktextinput", "searchbox", "textbox"},
     "rightClick": {"button", "checkbox", "link", "menuitem", "option", "radio", "row", "tab", "treeitem"},
     "select": {"combobox", "listbox", "select"},
     "toggle": {"checkbox", "switch"},
-    "type": {"combobox", "input", "password", "searchbox", "textbox"},
+    "type": {"combobox", "input", "password", "qquicktextinput", "searchbox", "textbox"},
 }
 
 

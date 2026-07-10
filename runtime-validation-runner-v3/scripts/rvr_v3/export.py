@@ -158,7 +158,13 @@ def _locator_suggestions(trace: dict[str, Any]) -> dict[str, Any]:
                 if isinstance(value, (str, bool, int, float)):
                     bridge[key] = value
             bridge["review"] = deepcopy(GENERATED_REVIEW)
-            suggestions.setdefault(target, {"bridge": bridge})
+            suggestion = suggestions.setdefault(target, {"bridge": bridge})
+            suggested_bridge = suggestion["bridge"]
+            if isinstance(suggested_bridge, dict):
+                for key in _LOCATOR_CONTEXT_KEYS:
+                    value = bridge.get(key)
+                    if key not in suggested_bridge and isinstance(value, (str, bool, int, float)):
+                        suggested_bridge[key] = value
     return suggestions
 
 
