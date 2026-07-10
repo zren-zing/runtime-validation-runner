@@ -1,4 +1,4 @@
-# Client Automation Testing Design
+﻿# Client Automation Testing Design
 
 Status: Draft
 Date: 2026-07-01
@@ -148,7 +148,7 @@ path with scoped regions, stable text/template anchors, and restricted evidence.
 3. Validate:
 
    ```powershell
-   python client-automation-testing/scripts/client_automation_testing.py validate `
+   python client-automation/client-automation-testing/scripts/client_automation_testing.py validate `
      --automation-root scripts/client-automation `
      --scenario scripts/client-automation/scenarios/smoke.yaml
    ```
@@ -156,7 +156,7 @@ path with scoped regions, stable text/template anchors, and restricted evidence.
 4. Run:
 
    ```powershell
-   python client-automation-testing/scripts/client_automation_testing.py run `
+   python client-automation/client-automation-testing/scripts/client_automation_testing.py run `
      --automation-root scripts/client-automation `
      --scenario scripts/client-automation/scenarios/smoke.yaml `
      --environment local
@@ -744,7 +744,7 @@ implementation.
 ## Execution Command
 
 ```powershell
-python client-automation-testing/scripts/client_automation_testing.py `
+python client-automation/client-automation-testing/scripts/client_automation_testing.py `
   --automation-root scripts/client-automation `
   --scenario scripts/client-automation/scenarios/records.yaml `
   --environment local `
@@ -755,7 +755,7 @@ When a user asks to test a business area, the runner filters scenarios by
 reviewed domain metadata instead of guessing from visible UIA state:
 
 ```powershell
-python client-automation-testing/scripts/client_automation_testing.py compile `
+python client-automation/client-automation-testing/scripts/client_automation_testing.py compile `
   --automation-root scripts/client-automation `
   --all `
   --business-domain <business-domain>

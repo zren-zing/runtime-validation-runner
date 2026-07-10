@@ -1,4 +1,4 @@
-# Client Automation Real-Client Issue Log
+﻿# Client Automation Real-Client Issue Log
 
 Status: Draft
 Date: 2026-07-02
@@ -36,7 +36,7 @@ full-desktop capture remain out of scope.
 | RC-008 | Testing operated the user's physical mouse/keyboard, interrupting current user work. | Resolved in policy and guarded in code | Skill states real physical input is never default. Live result records `physicalInput.used: false` and `required: true` instead of taking over devices. Owner: testing. |
 | RC-009 | Vision screenshots or targets could accidentally use the whole desktop or active screen. | Partially resolved | Skill and design require target-window-only capture. Mapper visual discovery now rejects artifacts whose `windowBindingId` is missing or mismatched. Remaining risk: live testing still lacks a real target-window vision lane. Owner: mapper + testing. |
 | RC-010 | Mapper had no clear way to know which UIA state belonged to which business area. | Partially resolved | `infer-business` combines UIA and target-window vision candidates into generated domain candidates and review questions using provided domain rules rather than hard-coded application terms. Remaining risk: confirmed business mapping merge into all map artifacts is still review-gated and minimal. Owner: mapper. |
-| RC-011 | Manual intervention in mapper was too heavy; user wanted “UI ready, capture now” rather than complex merge decisions. | Partially resolved | `capture-session --ready-confirm` lets the user only confirm readiness; mapper handles fingerprints and duplicate/changed signals. Remaining risk: automated naming and map merge quality still need review. Owner: mapper. |
+| RC-011 | Manual intervention in mapper was too heavy; user wanted 鈥淯I ready, capture now鈥?rather than complex merge decisions. | Partially resolved | `capture-session --ready-confirm` lets the user only confirm readiness; mapper handles fingerprints and duplicate/changed signals. Remaining risk: automated naming and map merge quality still need review. Owner: mapper. |
 | RC-012 | Source scanning was considered for action discovery but should be removed. | Resolved | Design remains UIA + vision only. No source-scanning implementation is part of mapper/testing. Owner: mapper. |
 | RC-013 | Bridge/backdoor approach was considered risky and should be removed. | Resolved | Design and skill scope exclude bridge, hidden protocols, and hidden application endpoints. Owner: both skills. |
 | RC-014 | Script files became too large and too flat. | Partially resolved | New layered packages exist under `scripts/mapper/*` and `scripts/testing/*`; core modules are mostly under 400 lines. CLI compatibility wrappers are still larger than ideal, especially mapper. Owner: both skills. |
@@ -68,7 +68,7 @@ full-desktop capture remain out of scope.
 Latest local verification:
 
 ```powershell
-pytest client-automation-testing\tests client-automation-mapper\tests runtime-validation-runner-v2\tests -q
+pytest client-automation\client-automation-testing\tests client-automation\client-automation-mapper\tests runtime-validation-runner-v2\tests -q
 ```
 
 Expected result at the time this log was written:
