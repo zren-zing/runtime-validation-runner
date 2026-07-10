@@ -1,0 +1,22 @@
+apiVersion: runtime-validation-runner-v3/v1
+kind: Scenario
+metadata:
+  id: EXAMPLE-SCENARIO-001
+  app: <app-id>
+  owner: <owner-team>
+  review:
+    state: generated
+    reviewer: <reviewer-id>
+
+defaults:
+  via: bridge
+
+steps:
+  - action: wait
+    target: page.login
+    property: visible
+    equals: true
+
+assertions:
+  - type: page_equals
+    page: page.login

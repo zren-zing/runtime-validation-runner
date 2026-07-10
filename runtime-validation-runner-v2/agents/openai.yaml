@@ -1,0 +1,4 @@
+interface:
+  display_name: "Runtime Validation Runner V2"
+  short_description: "Run legacy runtime validation scenarios and evidence workflows"
+  default_prompt: "Use $runtime-validation-runner-v2 to run or maintain legacy runtime validation scenarios."

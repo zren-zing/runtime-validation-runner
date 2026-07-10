@@ -1,176 +1,88 @@
-# runtime-validation-runner
+# Runtime Validation Runner
 
-`runtime-validation-runner` is a project-owned runtime validation runner for desktop client applications. It executes YAML scenarios, drives the target application through UI Automation, and writes structured evidence for manual review or CI-style validation.
+This repository contains three automation areas:
 
-The runner was extracted from the UnifiedProMax `runtime-validation-runner-v2` skill and is currently focused on Windows UIA validation.
+- `runtime-validation-runner-v2`: legacy Windows UIA runtime validation runner.
+- `runtime-validation-runner-v3`: Qt/QML Testability Bridge runner.
+- `client-automation/`: shared client automation test scheme containing mapper,
+  testing, and design documents.
 
-## What It Provides
-
-- YAML scenario loading and parameter binding.
-- Windows UI Automation driver.
-- Login page reachability validation.
-- Login form fill plus captcha handling flow.
-- Work page reachability validation.
-- Target-window screenshot evidence.
-- Structured `result.json` output.
-- Runtime diagnostics from configured log files or log globs.
-
-Current limitations:
-
-- Windows is the only implemented runtime lane.
-- Linux AT-SPI is interface scaffolding only.
-- OpenCV captcha detection is implemented; external AI captcha solving is only a placeholder contract.
-- cdb debug capture requires Windows Debugging Tools.
+Do not use older `.claude/skills/...` paths with this checkout.
 
 ## Repository Layout
 
 ```text
-.
-|-- SKILL.md
-|-- README.md
-|-- requirements.txt
-|-- references/
-|   `-- scenarios/
-|       |-- login-template.yaml
-|       `-- work-template.yaml
-|-- scripts/
-|   |-- run.py
-|   |-- scenario_loader.py
-|   |-- models.py
-|   |-- evidence.py
-|   |-- executor.py
-|   |-- captcha_solver.py
-|   |-- ui_driver.py
-|   `-- drivers/
-|       |-- windows_uia.py
-|       `-- linux_atspi.py
-`-- tests/
+runtime-validation-runner-v2/
+runtime-validation-runner-v3/
+client-automation/
+  client-automation-mapper/
+  client-automation-testing/
+  docs/
 ```
 
-## Requirements
+## Runtime Validation Runner V2
 
-- Python 3.10 or newer.
-- Windows for real UIA runtime execution.
-- A built desktop application executable referenced by the scenario YAML.
+`runtime-validation-runner-v2` is the legacy Windows UIA runtime validation
+runner. It owns scenario execution through `scripts/run.py`, optional cdb
+debug-output capture, captcha handling, and evidence capture.
 
-Install dependencies:
-
-```powershell
-python -m pip install -r requirements.txt
-```
-
-Optional preflight checks:
+Preflight for Windows UIA runs:
 
 ```powershell
 python --version
 python -c "import yaml, pytest"
 python -c "import uiautomation; from PIL import ImageGrab"
 python -c "import cv2"
-Test-Path "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
 ```
 
-## Running A Scenario
+Copy a scenario template and a config template, then replace paths, window
+titles, credentials, endpoint, and accessible selectors with project-owned
+values.
 
-The runner accepts a scenario file and an optional runtime config file:
+Templates:
 
-```powershell
-python scripts/run.py `
-  --scenario path/to/scenario.yaml `
-  --config path/to/runtime-validation.local.yaml
+```text
+runtime-validation-runner-v2/references/scenarios/login-template.yaml
+runtime-validation-runner-v2/references/scenarios/work-template.yaml
+runtime-validation-runner-v2/references/config/runtime-validation.example.yaml
 ```
 
-Run the same scenario with built-in cdb debug-output capture:
+Run a scenario:
 
 ```powershell
-python scripts/run.py `
-  --scenario path/to/scenario.yaml `
-  --config path/to/runtime-validation.local.yaml `
+python runtime-validation-runner-v2\scripts\run.py `
+  --scenario <scenario-yaml> `
+  --config <runtime-config-yaml>
+```
+
+Run with cdb debug-output capture:
+
+```powershell
+python runtime-validation-runner-v2\scripts\run.py `
+  --scenario <scenario-yaml> `
+  --config <runtime-config-yaml> `
   --debug-capture cdb `
   --fail-on-debug-warnings
 ```
 
-For UnifiedProMax-style usage, copy one of the templates from `references/scenarios/` into the host project's scenario directory, then update:
-
-- executable path
-- window title
-- `Accessible.id` or `Accessible.name` selectors
-- page readiness selectors
-
-Do not hardcode account, password, or service address values in scenario YAML. Put environment-specific values in a local config file that is not committed.
-
-## Runtime Config
-
-The config file may be YAML or JSON. Common keys:
-
-```yaml
-username: "${RUNTIME_USERNAME}"
-password: "${RUNTIME_PASSWORD}"
-endpoint: "https://example.test"
-log_files:
-  - build/logs/app.log
-log_globs:
-  - build/**/*.log
-log_tail_lines: 400
-interface_error_patterns:
-  - /api/
-  - request failed
-  - response failed
-  - timeout
-```
-
-The runner binds `username`, `password`, and `endpoint` into scenario parameters as:
-
-- `${USERNAME}`
-- `${PASSWORD}`
-- `${ENDPOINT}`
-
-It also provides `${TIMESTAMP}` at runtime.
-
-## Supported Actions
-
-- `launch_app`
-- `wait_for_window`
-- `wait_for_control`
-- `click_control`
-- `double_click_control`
-- `set_control_value`
-- `drag_control_by_offset`
-- `wheel_control`
-- `hover_control`
-- `fill_login_form`
-- `solve_captcha`
-- `wait_for_page`
-- `screenshot`
-- `wait`
-
-## cdb Debug Capture
-
-Use cdb capture when Visual Studio Output-window style runtime warnings must be collected automatically. The runner supports two paths:
-
-- `scripts/run.py --debug-capture cdb` launches `launch_app` steps under cdb while keeping the normal UIA scenario flow.
-- `scripts/cdb_capture.py` can attach cdb to an already running process, or launch an executable under cdb and then run a scenario.
-
-Attach to an existing process:
+Use the cdb wrapper when attaching to an already running process, or when
+launching under cdb outside the normal scenario `launch_app` flow:
 
 ```powershell
-python scripts/cdb_capture.py `
+python runtime-validation-runner-v2\scripts\cdb_capture.py `
   --mode attach `
-  --process-name UnifiedProMax `
-  --scenario path/to/no-launch-scenario.yaml `
-  --config path/to/runtime-validation.local.yaml
-```
+  --process-name <process-name> `
+  --scenario <scenario-yaml> `
+  --config <runtime-config-yaml>
 
-Launch under cdb:
-
-```powershell
-python scripts/cdb_capture.py `
+python runtime-validation-runner-v2\scripts\cdb_capture.py `
   --mode launch `
-  --exe path/to/UnifiedProMax.exe `
-  --scenario path/to/scenario.yaml `
-  --config path/to/runtime-validation.local.yaml
+  --exe <client-executable> `
+  --scenario <scenario-yaml> `
+  --config <runtime-config-yaml>
 ```
 
-Useful switches:
+Useful cdb switches:
 
 - `--cdb-path`: override cdb executable discovery.
 - `--debug-warning-pattern`: add warning regexes for direct `run.py` cdb capture.
@@ -178,87 +90,91 @@ Useful switches:
 - `--fail-on-debug-warnings`: fail direct `run.py` runs when debug warnings are detected.
 - `--allow-warnings`: keep `cdb_capture.py` green when warning patterns match.
 
-Captured output is scanned for QML/runtime warning patterns such as native style customization, `TypeError`, `ReferenceError`, `QQmlExpression`, and non-NOTIFYable property warnings.
-
-## Evidence Output
-
-Each run writes artifacts under the host project's `build/runtime-validation/<run-id>/` directory:
+Scenario runs write evidence under:
 
 ```text
-build/runtime-validation/<run-id>/
-|-- result.json
-|-- screenshots/
-|-- diagnostics/
-`-- captcha-debug/
+build/runtime-validation/<timestamp>-<scenario-id>/
 ```
 
-When cdb capture is enabled, additional artifacts are written under either `<run-id>/debug-capture/` for direct `run.py` capture or `build/runtime-validation-cdb/<run-id>/` for the wrapper:
+The cdb wrapper writes evidence under:
 
 ```text
-build/runtime-validation-cdb/<run-id>/
-|-- summary.json
-|-- cdb.log
-|-- cdb.err.log
-|-- runner.stdout.log
-`-- runner.stderr.log
+build/runtime-validation-cdb/<timestamp>-<scenario-id>/
 ```
 
-The command prints a compact JSON summary to stdout:
+For the accessible selector contract, see
+`runtime-validation-runner-v2/references/ACCESSIBLE.md`.
 
-```json
-{
-  "scenario_id": "RVA-WORK-001",
-  "status": "passed",
-  "result_path": "build/runtime-validation/<run-id>/result.json",
-  "artifact_count": 3,
-  "debug_warning_count": 0,
-  "interface_error_count": 0,
-  "error": null
-}
-```
+## Runtime Validation Runner V3
 
-`result.json` contains:
+`runtime-validation-runner-v3` is independent from `client-automation/`. It is
+the Qt/QML Testability Bridge path and uses the bundled runner script instead
+of an installed Python package.
 
-- `run_id`
-- `scenario_id`
-- `platform`
-- `status`
-- `started_at`
-- `finished_at`
-- `steps`
-- `artifacts`
-- `error`
-- `assertions`
-- `diagnostics`
-- `input_profile`
+Useful entry points:
 
-## Runtime Safety
+- [runtime-validation-runner-v3 skill](./runtime-validation-runner-v3/SKILL.md)
+- [v3 runner CLI](./runtime-validation-runner-v3/docs/runner-cli.md)
+- [v3 bridge contract](./runtime-validation-runner-v3/docs/bridge-contract.md)
+- [v3 scenario contract](./runtime-validation-runner-v3/docs/scenario-contract.md)
 
-- Prefer UIA `ValuePattern` and `InvokePattern` before pointer or keyboard injection.
-- Screenshot evidence should target the application window first, not the full desktop.
-- Do not depend on the user's physical mouse or keyboard for non-essential steps.
-- If pointer-style interaction is unavoidable, use window-scoped messages instead of moving the real cursor.
-- If keyboard-style interaction cannot be implemented through a non-intrusive control-scoped path, fail explicitly.
-- Keep scenario selectors explicit. Prefer `Accessible.id`; use `Accessible.name` only when IDs are unavailable.
-
-## Development
-
-Run the unit tests:
+Example:
 
 ```powershell
-python -m pytest tests -q
+python runtime-validation-runner-v3\scripts\rvr_v3.py validate `
+  --automation-root <runtime-validation-root> `
+  --scenario <scenario-yaml> `
+  --locators <locators-yaml> `
+  --runtime-config <runtime-config-yaml>
 ```
 
-Check text encoding when working inside the UnifiedProMax source tree:
+## Client Automation
+
+`client-automation/` groups two related skills and their shared design
+documents because they belong to one application-neutral desktop automation
+test scheme:
+
+- `client-automation/client-automation-mapper`: map discovery, map review,
+  UIA coverage, target-window vision evidence, and map feedback workflows.
+- `client-automation/client-automation-testing`: scenario validation,
+  compilation, fixture execution, live execution, and secret scanning.
+- `client-automation/docs`: design notes, implementation plans, issue logs,
+  and cross-skill strategy documents.
+
+`client-automation-mapper` and `client-automation-testing` are not complete
+product surfaces. They have partial implementation and test coverage for the
+current design, but not every planned feature has been built or validated.
+Future work may complete these skills or remove them if this approach is
+superseded.
+
+Both client automation skills are configured for manual invocation only through
+`agents/openai.yaml`:
+
+```yaml
+policy:
+  allow_implicit_invocation: false
+```
+
+Useful entry points:
+
+- [mapper skill](./client-automation/client-automation-mapper/SKILL.md)
+- [testing skill](./client-automation/client-automation-testing/SKILL.md)
+- [testing strategy](./client-automation/docs/client-automation-testing-strategy.md)
+- [mapper design](./client-automation/docs/client-automation-mapper-design.md)
+- [testing design](./client-automation/docs/client-automation-testing-design.md)
+
+Example commands from the repository root:
 
 ```powershell
-python tools/check_text_encoding.py .codex/skills/runtime-validation-runner-v2
+python client-automation\client-automation-testing\scripts\client_automation_testing.py validate --automation-root <root> --all
+python client-automation\client-automation-mapper\scripts\client_automation_mapper.py validate --automation-root <root> --all --ci
 ```
 
-When extending the runner:
+## Tests
 
-- Add new scenarios by copying templates first.
-- Add a new action in `scripts/executor.py` only when existing actions cannot express the workflow.
-- Add driver capabilities to `scripts/ui_driver.py` before implementing platform-specific behavior.
-- Keep platform details inside `scripts/drivers/`.
-- Update `SKILL.md`, this README, and tests together.
+```powershell
+python -m pytest runtime-validation-runner-v2\tests -q
+python -m pytest runtime-validation-runner-v3\tests -q
+python -m pytest client-automation\client-automation-mapper\tests -q
+python -m pytest client-automation\client-automation-testing\tests -q
+```

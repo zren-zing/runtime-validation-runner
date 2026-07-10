@@ -9,4 +9,6 @@ build/
 dist/
 *.egg-info/
 *.log
+.codex/
+.vscode/
 runtime-validation.local.yaml

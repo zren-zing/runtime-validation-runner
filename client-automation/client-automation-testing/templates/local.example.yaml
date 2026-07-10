@@ -1,0 +1,14 @@
+apiVersion: client-automation-contracts.v1
+kind: AutomationConfig
+metadata:
+  app: app-id
+  owner: owner-team
+environment: local
+params:
+  username:
+    secretRef: CLIENT_AUTOMATION_USERNAME
+  password:
+    secretRef: CLIENT_AUTOMATION_PASSWORD
+output:
+  directory: build/client-automation
+  retainRestrictedEvidence: false

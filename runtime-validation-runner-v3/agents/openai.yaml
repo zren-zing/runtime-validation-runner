@@ -1,0 +1,4 @@
+interface:
+  display_name: "Runtime Validation Runner V3"
+  short_description: "Run Qt/QML runtime validation through the v3 Testability Bridge"
+  default_prompt: "Use $runtime-validation-runner-v3 to explore, validate, review, run, and diagnose Qt/QML runtime validation scenarios."

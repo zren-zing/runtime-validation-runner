@@ -1,0 +1,22 @@
+apiVersion: client-automation-contracts.v1
+kind: Scenario
+metadata:
+  id: visual-proof
+  app: app-id
+  owner: owner-team
+  businessDomain: primary
+  risk: read_only
+  allowedEnvironments:
+    - local
+defaults:
+  via: uia
+  variantProfile: windows-default
+steps:
+  - stepId: visual-proof
+    action: wait_visible
+    target: main-content
+    fallbackVia: vision
+assertions:
+  - type: visible
+    target: main-content
+    via: uia

@@ -1,0 +1,19 @@
+apiVersion: runtime-validation-runner-v3/v1
+kind: RuntimeConfig
+metadata:
+  app: <app-id>
+  environment: local
+
+bridge:
+  url: ws://127.0.0.1:17345
+  tokenEnv: RVR_V3_BRIDGE_TOKEN
+
+secrets:
+  username:
+    env: RVR_V3_USERNAME
+  password:
+    env: RVR_V3_PASSWORD
+
+evidence:
+  mode: redacted-summary
+  failureRestrictedEvidence: true
