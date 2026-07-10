@@ -2,3 +2,6 @@ interface:
   display_name: "Client Automation Testing"
   short_description: "Run UIA-first client automation scenarios with vision fallback"
   default_prompt: "Use $client-automation-testing to validate, compile, run, and scan client automation scenarios."
+
+policy:
+  allow_implicit_invocation: false
