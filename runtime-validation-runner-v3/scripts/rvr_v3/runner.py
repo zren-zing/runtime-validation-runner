@@ -16,6 +16,11 @@ from rvr_v3.evidence import EvidenceBundle
 from rvr_v3.fixture_bridge import SAFE_PROPERTIES, SENSITIVE_ROLES, FixtureBridge
 from rvr_v3.jsonrpc import ERROR_INVALID_REQUEST, ERROR_TARGET_NOT_FOUND, JsonRpcError
 from rvr_v3.loader import LoadError, load_locators, load_runtime_config, load_scenario
+from rvr_v3.runtime_config_preflight import (
+    ConfigPreflightError,
+    require_live_run_config,
+    require_secret_ref,
+)
 from rvr_v3.trace import REDACTED_SECRET_MARKER, write_trace
 from rvr_v3.validation import ValidationError, _canonical_digest, _scenario_hash_payload, validate_documents
 
@@ -391,6 +396,16 @@ def run(
         raise RunnerError("Regression run requires reviewed scenario", status=2)
     if proof_mode == "live":
         _reject_live_cleanup_without_bridge_action(scenario_doc.raw)
+        require_live_run_config(
+            automation_root=automation_root,
+            runtime_config=runtime_doc.raw,
+            runtime_config_path=runtime_config,
+            scenario=scenario_doc.raw,
+            bridge_url=bridge_url,
+            token_env=token_env,
+            bridge_session_id=bridge_session_id,
+            window_binding=window_binding,
+        )
 
     backend, backend_proof_mode = _create_backend(
         automation_root=automation_root,
@@ -484,7 +499,7 @@ def run(
 
 
 def print_runner_error(error: Exception, *, as_json: bool, command: str) -> int:
-    if isinstance(error, RunnerError):
+    if isinstance(error, (RunnerError, ConfigPreflightError)):
         status = error.status
         message = str(error)
     elif isinstance(error, JsonRpcError):
@@ -499,6 +514,8 @@ def print_runner_error(error: Exception, *, as_json: bool, command: str) -> int:
 
     if as_json:
         payload: dict[str, Any] = {"ok": False, "command": command, "error": message}
+        if isinstance(error, ConfigPreflightError):
+            payload.update(error.result.as_dict())
         if isinstance(error, JsonRpcError):
             payload["code"] = error.code
             if error.data is not None:
@@ -593,17 +610,11 @@ def _resolve_step_value(step: dict[str, Any], runtime_config: dict[str, Any]) ->
 
 
 def _runtime_secret_value(runtime_config: dict[str, Any], secret_ref: str) -> str:
-    secrets = _mapping(runtime_config.get("secrets"))
-    secret_config = _mapping(secrets.get(secret_ref))
-    if not secret_config:
-        raise RunnerError(f"SecretRef {secret_ref} is not defined in runtime config secrets", status=2)
-    env_name = secret_config.get("env")
-    if not isinstance(env_name, str) or not env_name:
-        raise RunnerError(f"SecretRef {secret_ref} must reference an env secret", status=2)
-    value = os.environ.get(env_name)
-    if value is None:
-        raise RunnerError(f"Environment variable for secretRef {secret_ref} is not set", status=2)
-    return value
+    return require_secret_ref(
+        automation_root=".",
+        runtime_config=runtime_config,
+        secret_ref=secret_ref,
+    )
 
 
 def _load_runtime_env_file(automation_root: str | Path, runtime_config: dict[str, Any]) -> None:

@@ -158,6 +158,84 @@ def inspect_runtime_config(
     return _result(files, runtime_missing, env_missing)
 
 
+def require_live_run_config(
+    *,
+    automation_root: str | Path,
+    runtime_config: dict[str, Any],
+    runtime_config_path: str | Path,
+    scenario: dict[str, Any],
+    bridge_url: str | None,
+    token_env: str | None,
+    bridge_session_id: str | None,
+    window_binding: str | None,
+) -> None:
+    del automation_root
+    runtime_missing: list[str] = []
+    env_missing: list[str] = []
+    effective_bridge = {
+        "bridge.url": bridge_url,
+        "bridge.tokenEnv": token_env,
+        "bridge.bridgeSessionId": bridge_session_id,
+        "bridge.windowBinding": window_binding,
+    }
+    for label, value in effective_bridge.items():
+        if _is_missing_value(value):
+            runtime_missing.append(label)
+
+    if isinstance(token_env, str) and not _is_missing_value(token_env):
+        _require_env_value(token_env, runtime_missing, env_missing, "bridge.tokenEnv")
+
+    secrets = _mapping(runtime_config.get("secrets"))
+    for secret_ref in _scenario_secret_refs(scenario):
+        secret = _mapping(secrets.get(secret_ref))
+        env_name = secret.get("env")
+        label = f"secrets.{secret_ref}.env"
+        if _is_missing_value(env_name):
+            runtime_missing.append(label)
+        elif isinstance(env_name, str):
+            _require_env_value(env_name, runtime_missing, env_missing, label)
+
+    logs = _mapping(_mapping(runtime_config.get("evidence")).get("logs"))
+    _require_container_env(logs, "rootEnv", "evidence.logs.rootEnv", runtime_missing, env_missing)
+    for index, source in enumerate(_sequence(logs.get("sources"))):
+        if not isinstance(source, dict):
+            continue
+        for key in ("pathEnv", "globEnv"):
+            _require_container_env(
+                source,
+                key,
+                f"evidence.logs.sources[{index}].{key}",
+                runtime_missing,
+                env_missing,
+            )
+
+    result = _result(_default_files(runtime_config_path), runtime_missing, env_missing)
+    if not result.ready:
+        raise ConfigPreflightError(_incomplete_message(result), result=result, status=2)
+
+
+def require_secret_ref(
+    *,
+    automation_root: str | Path,
+    runtime_config: dict[str, Any],
+    secret_ref: str,
+) -> str:
+    del automation_root
+    runtime_missing: list[str] = []
+    env_missing: list[str] = []
+    secret = _mapping(_mapping(runtime_config.get("secrets")).get(secret_ref))
+    env_name = secret.get("env")
+    label = f"secrets.{secret_ref}.env"
+    if _is_missing_value(env_name):
+        runtime_missing.append(label)
+    elif isinstance(env_name, str):
+        _require_env_value(env_name, runtime_missing, env_missing, label)
+    result = _result(_default_files(), runtime_missing, env_missing)
+    if not result.ready:
+        raise ConfigPreflightError(_incomplete_message(result), result=result, status=2)
+    return os.environ[str(env_name)]
+
+
 def _copy_if_missing(
     source: Path,
     destination: Path,
@@ -234,9 +312,65 @@ def _append_env_reference(env_names: list[str], value: Any) -> None:
         env_names.append(value)
 
 
+def _require_container_env(
+    container: dict[str, Any],
+    key: str,
+    label: str,
+    runtime_missing: list[str],
+    env_missing: list[str],
+) -> None:
+    if key not in container:
+        return
+    env_name = container.get(key)
+    if _is_missing_value(env_name):
+        runtime_missing.append(label)
+    elif isinstance(env_name, str):
+        _require_env_value(env_name, runtime_missing, env_missing, label)
+
+
+def _require_env_value(
+    env_name: str,
+    runtime_missing: list[str],
+    env_missing: list[str],
+    label: str,
+) -> None:
+    if not _ENV_NAME_PATTERN.fullmatch(env_name):
+        runtime_missing.append(label)
+        return
+    if _is_missing_value(os.environ.get(env_name)):
+        env_missing.append(env_name)
+
+
+def _scenario_secret_refs(scenario: dict[str, Any]) -> tuple[str, ...]:
+    references: set[str] = set()
+    for block_name in ("steps", "cleanup"):
+        for step in _sequence(scenario.get(block_name)):
+            if not isinstance(step, dict):
+                continue
+            value = step.get("value")
+            if isinstance(value, dict):
+                secret_ref = value.get("secretRef")
+                if isinstance(secret_ref, str) and secret_ref:
+                    references.add(secret_ref)
+    return tuple(sorted(references))
+
+
+def _incomplete_message(result: ConfigPreflightResult) -> str:
+    destinations = {
+        "runtimeConfig": result.files["runtimeConfig"],
+        "env": result.files["envFile"],
+    }
+    groups = [
+        f"{destinations[group]}: {', '.join(names)}"
+        for group, names in result.missing.items()
+        if names
+    ]
+    return f"Runtime configuration is incomplete ({'; '.join(groups)})"
+
+
 def _is_missing_value(value: Any) -> bool:
     if not isinstance(value, str):
-        return value is None
+        return True
     stripped = value.strip()
     return not stripped or bool(_PLACEHOLDER_PATTERN.fullmatch(stripped))
 
@@ -259,9 +393,9 @@ def _result(
     )
 
 
-def _default_files() -> dict[str, str]:
+def _default_files(runtime_config: str | Path = _RUNTIME_CONFIG_PATH) -> dict[str, str]:
     return {
-        "runtimeConfig": _RUNTIME_CONFIG_PATH.as_posix(),
+        "runtimeConfig": Path(runtime_config).as_posix(),
         "envFile": _ENV_FILE_PATH.as_posix(),
         "runtimeExample": _RUNTIME_EXAMPLE_PATH.as_posix(),
         "envExample": _ENV_EXAMPLE_PATH.as_posix(),

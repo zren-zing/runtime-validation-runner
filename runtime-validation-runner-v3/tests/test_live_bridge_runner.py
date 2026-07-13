@@ -790,6 +790,193 @@ evidence:
     assert all(request["params"]["windowBinding"] == "window-live" for request in server.requests)
 
 
+def test_live_run_preflight_rejects_placeholder_bridge_config_before_connect(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, scenario, locators, runtime, output_dir = arrange_root(tmp_path)
+    runtime.write_text(
+        """
+apiVersion: runtime-validation-runner-v3/v1
+kind: RuntimeConfig
+metadata:
+  env: live-test
+bridge:
+  url: ws://127.0.0.1:8765
+  tokenEnv: RVR_LIVE_TOKEN
+  bridgeSessionId: <bridge-session-id>
+  windowBinding: window-live
+evidence:
+  mode: redacted-summary
+""",
+        encoding="utf-8",
+    )
+    server = FakeBridgeServer()
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+
+    status = main(
+        [
+            "run",
+            "--automation-root",
+            str(root),
+            "--scenario",
+            str(scenario.relative_to(root)),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--runtime-config",
+            str(runtime.relative_to(root)),
+            "--output-dir",
+            str(output_dir.relative_to(root)),
+            "--proof-mode",
+            "live",
+            "--json",
+        ]
+    )
+
+    assert status == 2
+    output = capsys.readouterr().out
+    payload = json.loads(output)
+    assert payload["files"]["runtimeConfig"] == "runtime.yaml"
+    assert payload["files"]["envFile"] == ".env"
+    assert payload["missing"]["runtimeConfig"] == ["bridge.bridgeSessionId"]
+    assert payload["missing"]["env"] == []
+    assert "<bridge-session-id>" not in output
+    assert server.requests == []
+    assert not output_dir.exists()
+
+
+def test_live_run_preflight_rejects_placeholder_secret_before_connect(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, scenario, locators, runtime, output_dir = arrange_root(tmp_path)
+    locator_doc = yaml.safe_load(locators.read_text(encoding="utf-8"))
+    scenario_doc = reviewed_scenario(locator_doc)
+    scenario_doc["steps"][0] = {  # type: ignore[index]
+        "action": "type",
+        "target": "login.username",
+        "value": {"secretRef": "LOGIN_PASSWORD"},
+        "postcondition": {
+            "target": "login.username",
+            "property": "visible",
+            "equals": True,
+        },
+    }
+    stamp = scenario_doc["metadata"]["review"]["reviewStamp"]  # type: ignore[index]
+    stamp["scenarioHash"] = _canonical_digest(_scenario_hash_payload(scenario_doc))  # type: ignore[index]
+    write_yaml(scenario, scenario_doc)
+    server = FakeBridgeServer()
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+    monkeypatch.setenv("RVR_TEST_LOGIN_PASSWORD", "<test-password>")
+
+    status = main(
+        [
+            "run",
+            *live_options(root, output_dir),
+            "--scenario",
+            str(scenario.relative_to(root)),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--runtime-config",
+            str(runtime.relative_to(root)),
+            "--proof-mode",
+            "live",
+        ]
+    )
+
+    assert status == 2
+    assert server.requests == []
+    assert not output_dir.exists()
+
+
+def test_live_run_preflight_rejects_missing_log_env_before_connect(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, scenario, locators, runtime, output_dir = arrange_root(tmp_path)
+    runtime.write_text(
+        """
+apiVersion: runtime-validation-runner-v3/v1
+kind: RuntimeConfig
+metadata:
+  env: live-test
+evidence:
+  mode: redacted-summary
+  logs:
+    rootEnv: RVR_MISSING_CLIENT_LOG_ROOT
+    sources:
+      - name: app
+        path: app.log
+""",
+        encoding="utf-8",
+    )
+    server = FakeBridgeServer()
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+    monkeypatch.delenv("RVR_MISSING_CLIENT_LOG_ROOT", raising=False)
+
+    status = main(
+        [
+            "run",
+            *live_options(root, output_dir),
+            "--scenario",
+            str(scenario.relative_to(root)),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--runtime-config",
+            str(runtime.relative_to(root)),
+            "--proof-mode",
+            "live",
+        ]
+    )
+
+    assert status == 2
+    assert server.requests == []
+    assert not output_dir.exists()
+
+
+def test_live_act_preflight_rejects_placeholder_secret_before_dispatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, _scenario, locators, runtime, output_dir = arrange_root(tmp_path)
+    server = FakeBridgeServer()
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+    monkeypatch.setenv("RVR_TEST_LOGIN_PASSWORD", "<test-password>")
+
+    status = main(
+        [
+            "act",
+            *live_options(root, output_dir),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--target",
+            "login.username",
+            "--action",
+            "type",
+            "--secret-ref",
+            "LOGIN_PASSWORD",
+            "--runtime-config",
+            str(runtime.relative_to(root)),
+            "--postcondition",
+            str(
+                write_json(
+                    root / "postcondition.json",
+                    {"target": "login.username", "property": "focused", "equals": False},
+                ).relative_to(root)
+            ),
+        ]
+    )
+
+    assert status == 2
+    assert server.requests == []
+    assert not output_dir.exists()
+
+
 def test_live_run_records_configured_log_tail_feedback(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
