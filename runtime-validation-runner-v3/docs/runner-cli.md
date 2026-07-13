@@ -59,6 +59,37 @@ Responsibilities:
 - Reject destructive or unrecoverable MVP actions.
 - Require cleanup or final-state assertions for write scenarios.
 - Validate bridge locator page scope.
+- Validate `runtime-config.evidence.logs` shape when live log feedback is
+  configured.
+
+Runtime log feedback is configured in runtime config, not discovered by
+guessing project files:
+
+```yaml
+evidence:
+  mode: redacted-summary
+  logs:
+    tailLines: 200
+    rootEnv: RVR_V3_CLIENT_LOG_ROOT
+    sources:
+      - name: app
+        pathEnv: RVR_V3_APP_LOG_PATH
+      - name: rotated-app
+        globEnv: RVR_V3_APP_LOG_GLOB
+      - name: bridge
+        bridge: true
+```
+
+`rootEnv` reads the client log root directory from the loaded runtime `envFile`
+or process environment. Without `root` or `rootEnv`, log paths default to
+`--automation-root`. `pathEnv` and `globEnv` read source paths relative to the
+configured log root. Fixed `root`, `path`, and `glob` values are also allowed
+for stable local layouts. Each source must define exactly one of `path`,
+`pathEnv`, `glob`, `globEnv`, or `bridge`. File and glob sources read client
+logs; `bridge: true` calls the live bridge `rvr.logs` command. The runner
+writes only redacted log tails to sanitized evidence. A glob with no matches
+is treated as an empty rotated-log source. Collection is bounded to 100 files
+per glob and the final 1 MiB of each file before applying `tailLines`.
 
 ## Backend Selection
 
@@ -225,6 +256,8 @@ Responsibilities:
 - Record result JSON, action trace, and evidence.
 - For live proof, record the bridge state/tree, action result, redacted log
   tail, and relevant API outcome for each mutating step when available.
+- Store live step feedback under `sanitized/live-feedback/` and reference it
+  from the action trace via `evidencePaths`.
 - Run cleanup or final-state assertions for write scenarios.
 - Write `releaseReady: false` for fixture proof.
 - Write `releaseReady: true` only for passed live proof bound to the current

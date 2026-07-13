@@ -290,6 +290,36 @@ Example:
 }
 ```
 
+## Logs
+
+`logs` returns a bounded, redacted application log tail for the bound bridge
+session and window. It is optional when projects prefer runtime-configured file
+or glob sources, but bridge implementations that expose application logs must
+use this command rather than unrestricted filesystem discovery.
+
+Request params:
+
+```json
+{
+  "tailLines": 200
+}
+```
+
+Success response:
+
+```json
+{
+  "bridgeSessionId": "<session-id>",
+  "windowBinding": "<window-id>",
+  "entries": [
+    {"level": "info", "message": "Login submitted"}
+  ]
+}
+```
+
+The bridge must not return secret values in log messages. The runner still
+applies its own redaction before writing sanitized evidence.
+
 ## Evidence
 
 Default evidence is a redacted summary. Failure evidence may include restricted
@@ -307,6 +337,7 @@ Failure evidence should include:
 - reduced tree path
 - redacted log path
 - relevant redacted API request/response outcome when available
+- live feedback artifact path for each mutating action when live proof is used
 
 Raw evidence is restricted by default. Screenshots, tree dumps, property dumps,
 and logs must not be uploaded or committed unless a sanitized derivative is

@@ -56,6 +56,40 @@ Do not track:
 - generated traces unless explicitly sanitized
 - restricted evidence
 
+Runtime config may declare live log evidence sources under
+`evidence.logs.sources`. Keep committed examples generic, and keep real local
+paths, machine-specific globs, and raw log files out of version control. During
+live proof the runner resolves configured `pathEnv`, `globEnv`, `path`, and
+`glob` sources relative to `evidence.logs.root`, `evidence.logs.rootEnv`, or
+`--automation-root` when no log root is configured. It can also call the bridge
+`rvr.logs` command for sources marked `bridge: true`. Prefer `rootEnv` with
+`pathEnv` and `globEnv` when the client log location differs by machine.
+
+Runtime config may also point at a local env file:
+
+```yaml
+envFile: .env
+secrets:
+  username:
+    env: RVR_V3_USERNAME
+  password:
+    env: RVR_V3_PASSWORD
+```
+
+The env file lives under `--automation-root` and contains the local values:
+
+```text
+RVR_V3_USERNAME=test-user@example.com
+RVR_V3_PASSWORD=test-password
+RVR_V3_BRIDGE_TOKEN=<bridge-token>
+RVR_V3_CLIENT_LOG_ROOT=C:\Users\me\AppData\Local\YourApp\logs
+RVR_V3_APP_LOG_PATH=app.log
+RVR_V3_APP_LOG_GLOB=app-*.log
+```
+
+Keep only an `.env.example` style file in version control. The real `.env`
+file is local or supplied by CI secrets.
+
 ## Runner Usage
 
 The runner uses the consumer directory as `--automation-root`:

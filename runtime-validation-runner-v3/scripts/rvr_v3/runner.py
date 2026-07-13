@@ -41,6 +41,20 @@ _OBSERVED_SECRET_VALUE_FIELDS = {"text", "value"}
 _SENSITIVE_TARGET_CONTEXT_FIELDS = {"name", "role", "secretRef", "secret_ref", "testId"}
 _SENSITIVE_TARGET_CONTEXT_PARTS = (*_SENSITIVE_KEY_PARTS, "key")
 _ENV_FILE_KEY_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_DEFAULT_LOG_TAIL_LINES = 200
+_MAX_LOG_TAIL_LINES = 5000
+_MAX_LOG_TAIL_BYTES = 1024 * 1024
+_MAX_LOG_SOURCE_FILES = 100
+_INLINE_BEARER_PATTERN = re.compile(
+    r"(?i)\b(authorization\b\s*[\"']?\s*[:=]\s*[\"']?\s*bearer\s+)"
+    r"([^\s,;}\"']+)"
+)
+_INLINE_SECRET_PATTERN = re.compile(
+    r"(?i)(?P<prefix>\b(?:password|passphrase|token|access[_-]?token|"
+    r"refresh[_-]?token|id[_-]?token|secret|api[_-]?key|apikey|pin)"
+    r"\b\s*[\"']?\s*[:=]\s*)"
+    r"(?P<value>\"[^\"]*\"|'[^']*'|[^\s,;}\]]+)"
+)
 _DETERMINISTIC_FIXTURE_PLANS: dict[str, dict[str, Any]] = {
     "focus username": {
         "goal": "focus username",
@@ -67,6 +81,12 @@ class BridgeBackend:
 
     def state(self) -> dict[str, Any]:
         return _run_async(self._client.state())
+
+    def tree(self) -> dict[str, Any]:
+        return _run_async(self._client.tree())
+
+    def logs(self, *, tail_lines: int) -> dict[str, Any]:
+        return _run_async(self._client.logs(tail_lines=tail_lines))
 
     def find(self, locator: dict[str, Any]) -> dict[str, Any]:
         return _run_async(self._client.find(locator))
@@ -384,10 +404,21 @@ def run(
         raise RunnerError(f"--proof-mode {proof_mode} does not match selected {backend_proof_mode} backend", status=2)
     observed = _load_observed_fixture(automation_root, fixture) if backend_proof_mode == "fixture" else {}
     entries: list[dict[str, Any]] = []
-    for step in _sequence(scenario_doc.raw.get("steps")):
+    live_feedbacks: list[tuple[Path, dict[str, Any]]] = []
+    for step_index, step in enumerate(_sequence(scenario_doc.raw.get("steps"))):
         if not isinstance(step, dict):
             continue
-        _execute_scenario_step(backend, observed, locator_set.raw, step, entries, runtime_doc.raw)
+        _execute_scenario_step(
+            backend,
+            observed,
+            locator_set.raw,
+            step,
+            entries,
+            runtime_doc.raw,
+            automation_root=automation_root,
+            step_index=step_index,
+            live_feedbacks=live_feedbacks,
+        )
     for step in _sequence(scenario_doc.raw.get("cleanup")):
         if not isinstance(step, dict):
             continue
@@ -395,8 +426,14 @@ def run(
     _execute_final_assertions(backend, observed, locator_set.raw, scenario_doc.raw, entries)
 
     bundle = _create_bundle(automation_root, output_dir)
+    feedback_paths: list[Path] = []
+    for relative_path, feedback in live_feedbacks:
+        feedback_paths.append(bundle.write_sanitized_artifact(relative_path, feedback))
     state_path = bundle.write_sanitized_artifact("state.json", _sanitize(_proof_state(backend, observed)))
-    digest = _sha256_file(state_path)
+    artifact_hashes = {
+        path: _sha256_file(path)
+        for path in [state_path, *feedback_paths]
+    }
     scenario_id = _scenario_id(scenario_doc.raw)
     status = "passed"
     release_ready = proof_mode == "live" and status == "passed"
@@ -407,7 +444,7 @@ def run(
         status=status,
         proof_mode=proof_mode,
         entries=entries,
-        artifact_hashes={state_path: digest},
+        artifact_hashes=artifact_hashes,
         evidence_root=bundle.root,
     )
     result_path = bundle.root / "result.json"
@@ -435,9 +472,9 @@ def run(
         scenario_id=scenario_id,
         status=status,
         proof_mode=proof_mode,
-        sanitized_artifacts=[state_path],
+        sanitized_artifacts=[state_path, *feedback_paths],
         restricted_artifacts=[],
-        artifact_hashes={state_path: digest},
+        artifact_hashes=artifact_hashes,
     )
     return {
         "runId": bundle.run_id,
@@ -657,6 +694,10 @@ def _execute_scenario_step(
     step: dict[str, Any],
     entries: list[dict[str, Any]],
     runtime_config: dict[str, Any] | None = None,
+    *,
+    automation_root: str | Path | None = None,
+    step_index: int = 0,
+    live_feedbacks: list[tuple[Path, dict[str, Any]]] | None = None,
 ) -> None:
     _validate_executable_step(step)
     locator = _locator_for_target(locators, str(step["target"]))
@@ -672,10 +713,292 @@ def _execute_scenario_step(
         secret_ref=resolved_value["secret_ref"],
     )
     _apply_observed_transition(observed, locator, str(step["action"]), value=resolved_value["value"])
-    _append_action_entries(entries, backend.actions[before:], step)
+    action_entry_index = len(entries)
+    new_actions = backend.actions[before:]
+    _append_action_entries(entries, new_actions, step)
     postcondition = _postcondition_from_step(step, locators)
     if postcondition is not None:
         _verify_postcondition(backend, observed, postcondition, entries)
+    if (
+        isinstance(backend, BridgeBackend)
+        and str(step["action"]) in MUTATING_ACTIONS
+        and new_actions
+        and automation_root is not None
+        and live_feedbacks is not None
+    ):
+        relative_path = _live_feedback_relative_path(step_index, str(step["action"]))
+        action_entry = entries[action_entry_index]
+        action_entry["evidencePaths"] = [
+            *list(action_entry.get("evidencePaths", [])),
+            f"sanitized/{relative_path.as_posix()}",
+        ]
+        live_feedbacks.append(
+            (
+                relative_path,
+                _live_feedback_payload(
+                    automation_root=automation_root,
+                    backend=backend,
+                    runtime_config=runtime_config or {},
+                    action_entry=action_entry,
+                    step=step,
+                ),
+            )
+        )
+
+
+def _live_feedback_relative_path(step_index: int, action: str) -> Path:
+    return Path("live-feedback") / f"step-{step_index:03d}-{_safe_artifact_name(action)}.json"
+
+
+def _live_feedback_payload(
+    *,
+    automation_root: str | Path,
+    backend: BridgeBackend,
+    runtime_config: dict[str, Any],
+    action_entry: dict[str, Any],
+    step: dict[str, Any],
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "action": _sanitize_log_payload(action_entry),
+        "postActionState": _sanitize_log_payload(backend.state()),
+        "postActionTree": _sanitize_log_payload(backend.tree()),
+    }
+    postcondition = step.get("postcondition")
+    if isinstance(postcondition, dict):
+        payload["postcondition"] = _sanitize_log_payload(postcondition)
+
+    log_tail = _collect_configured_log_tail(
+        automation_root=automation_root,
+        backend=backend,
+        runtime_config=runtime_config,
+    )
+    if log_tail["sources"]:
+        payload["logTail"] = log_tail
+    return payload
+
+
+def _collect_configured_log_tail(
+    *,
+    automation_root: str | Path,
+    backend: BridgeBackend,
+    runtime_config: dict[str, Any],
+) -> dict[str, Any]:
+    logs_config = _runtime_logs_config(runtime_config)
+    tail_lines = _runtime_log_tail_lines(logs_config)
+    log_root = _runtime_log_root(automation_root, logs_config)
+    sources: list[dict[str, Any]] = []
+    for index, source in enumerate(_sequence(logs_config.get("sources"))):
+        if not isinstance(source, dict):
+            continue
+        name = str(source.get("name") or f"source-{index}")
+        if isinstance(source.get("path"), str):
+            path = _resolve_log_path(log_root, source["path"], must_exist=True)
+            sources.append(
+                {
+                    "name": name,
+                    "kind": "path",
+                    "root": _log_root_label(logs_config),
+                    "path": _relative_to_root(log_root, path),
+                    "lines": _read_redacted_tail_lines(path, tail_lines),
+                }
+            )
+        elif isinstance(source.get("pathEnv"), str):
+            path_value = _runtime_env_value(source["pathEnv"], f"log source {name} pathEnv")
+            path = _resolve_log_path(log_root, path_value, must_exist=True)
+            sources.append(
+                {
+                    "name": name,
+                    "kind": "path",
+                    "root": _log_root_label(logs_config),
+                    "pathEnv": source["pathEnv"],
+                    "path": _relative_to_root(log_root, path),
+                    "lines": _read_redacted_tail_lines(path, tail_lines),
+                }
+            )
+        elif isinstance(source.get("glob"), str):
+            matched_paths = _resolve_log_glob(log_root, source["glob"])
+            sources.append(
+                {
+                    "name": name,
+                    "kind": "glob",
+                    "root": _log_root_label(logs_config),
+                    "glob": source["glob"],
+                    "files": [
+                        {
+                            "path": _relative_to_root(log_root, path),
+                            "lines": _read_redacted_tail_lines(path, tail_lines),
+                        }
+                        for path in matched_paths
+                    ],
+                }
+            )
+        elif isinstance(source.get("globEnv"), str):
+            glob_value = _runtime_env_value(source["globEnv"], f"log source {name} globEnv")
+            matched_paths = _resolve_log_glob(log_root, glob_value)
+            sources.append(
+                {
+                    "name": name,
+                    "kind": "glob",
+                    "root": _log_root_label(logs_config),
+                    "globEnv": source["globEnv"],
+                    "glob": glob_value,
+                    "files": [
+                        {
+                            "path": _relative_to_root(log_root, path),
+                            "lines": _read_redacted_tail_lines(path, tail_lines),
+                        }
+                        for path in matched_paths
+                    ],
+                }
+            )
+        elif source.get("bridge") is True:
+            bridge_logs = backend.logs(tail_lines=tail_lines)
+            sources.append(
+                {
+                    "name": name,
+                    "kind": "bridge",
+                    **_sanitize_log_payload(bridge_logs),
+                }
+            )
+    return {"tailLines": tail_lines, "sources": sources}
+
+
+def _runtime_log_root(automation_root: str | Path, logs_config: dict[str, Any]) -> Path:
+    root_value = logs_config.get("root")
+    root_env = logs_config.get("rootEnv")
+    if isinstance(root_env, str) and root_env:
+        root_value = _runtime_env_value(root_env, "runtime log rootEnv")
+    if isinstance(root_value, str) and root_value:
+        requested = Path(root_value)
+        root = requested.resolve() if requested.is_absolute() else (Path(automation_root).resolve() / requested).resolve()
+    else:
+        root = Path(automation_root).resolve()
+    if not root.is_dir():
+        raise RunnerError(f"Configured log root is not a directory: {_log_root_label(logs_config)}", status=1)
+    return root
+
+
+def _log_root_label(logs_config: dict[str, Any]) -> str:
+    root_env = logs_config.get("rootEnv")
+    if isinstance(root_env, str) and root_env:
+        return f"env:{root_env}"
+    root = logs_config.get("root")
+    if isinstance(root, str) and root:
+        return "runtime-config:evidence.logs.root"
+    return "automation-root"
+
+
+def _runtime_env_value(env_name: str, label: str) -> str:
+    if not _ENV_FILE_KEY_PATTERN.match(env_name):
+        raise RunnerError(f"Invalid env name for {label}: {env_name}", status=2)
+    value = os.environ.get(env_name)
+    if value is None or value == "":
+        raise RunnerError(f"Environment variable for {label} is not set: {env_name}", status=2)
+    return value
+
+
+def _runtime_logs_config(runtime_config: dict[str, Any]) -> dict[str, Any]:
+    return _mapping(_mapping(runtime_config.get("evidence")).get("logs"))
+
+
+def _runtime_log_tail_lines(logs_config: dict[str, Any]) -> int:
+    raw_value = logs_config.get("tailLines", _DEFAULT_LOG_TAIL_LINES)
+    try:
+        value = int(raw_value)
+    except (TypeError, ValueError):
+        return _DEFAULT_LOG_TAIL_LINES
+    return min(max(value, 1), _MAX_LOG_TAIL_LINES)
+
+
+def _resolve_log_path(log_root: str | Path, path: str, *, must_exist: bool) -> Path:
+    requested = Path(path)
+    if requested.is_absolute() or any(part == ".." for part in requested.parts):
+        raise LoadError(f"Path escapes configured log root: {requested.as_posix()}")
+    root = Path(log_root).resolve()
+    target = (root / requested).resolve()
+    if not target.is_relative_to(root):
+        raise LoadError(f"Path escapes configured log root: {requested.as_posix()}")
+    if must_exist and not target.is_file():
+        raise LoadError(f"File not found: {requested.as_posix()}")
+    return target
+
+
+def _resolve_log_glob(log_root: str | Path, pattern: str) -> list[Path]:
+    requested = Path(pattern)
+    if requested.is_absolute() or any(part == ".." for part in requested.parts):
+        raise LoadError(f"Path escapes configured log root: {requested.as_posix()}")
+    root = Path(log_root).resolve()
+    safe_matches: list[Path] = []
+    for path in root.glob(pattern):
+        if not path.is_file():
+            continue
+        resolved = path.resolve()
+        if not resolved.is_relative_to(root):
+            continue
+        safe_matches.append(resolved)
+        if len(safe_matches) > _MAX_LOG_SOURCE_FILES:
+            raise RunnerError(
+                f"Configured log glob matched too many files (maximum {_MAX_LOG_SOURCE_FILES}): {pattern}",
+                status=1,
+            )
+    return sorted(safe_matches)
+
+
+def _read_redacted_tail_lines(path: Path, tail_lines: int) -> list[str]:
+    try:
+        with path.open("rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            end_offset = stream.tell()
+            read_size = min(end_offset, _MAX_LOG_TAIL_BYTES)
+            stream.seek(end_offset - read_size)
+            content = stream.read(read_size)
+    except OSError as error:
+        raise RunnerError(f"Could not read configured log source: {path.name}") from error
+    lines = content.decode("utf-8", errors="ignore").splitlines()
+    return [_redact_inline_secrets(line) for line in lines[-tail_lines:]]
+
+
+def _sanitize_log_payload(value: Any) -> Any:
+    sanitized = _sanitize(value, redact_common_fields=True)
+    return _redact_inline_secret_values(sanitized)
+
+
+def _redact_inline_secret_values(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(key): _redact_inline_secret_values(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_redact_inline_secret_values(item) for item in value]
+    if isinstance(value, str):
+        return _redact_inline_secrets(value)
+    return value
+
+
+def _redact_inline_secrets(value: str) -> str:
+    bearer_redacted = _INLINE_BEARER_PATTERN.sub(
+        lambda match: f"{match.group(1)}{REDACTED_SECRET_MARKER}",
+        value,
+    )
+
+    def replace_secret(match: re.Match[str]) -> str:
+        raw_value = match.group("value")
+        quote = (
+            raw_value[0]
+            if len(raw_value) >= 2
+            and raw_value[0] == raw_value[-1]
+            and raw_value[0] in {"'", '"'}
+            else ""
+        )
+        return f"{match.group('prefix')}{quote}{REDACTED_SECRET_MARKER}{quote}"
+
+    return _INLINE_SECRET_PATTERN.sub(replace_secret, bearer_redacted)
+
+
+def _relative_to_root(automation_root: str | Path, path: Path) -> str:
+    return path.resolve().relative_to(Path(automation_root).resolve()).as_posix()
+
+
+def _safe_artifact_name(value: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "-", value).strip("-") or "action"
 
 
 def _execute_cleanup_step(

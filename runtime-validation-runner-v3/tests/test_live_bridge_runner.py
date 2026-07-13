@@ -11,7 +11,17 @@ import yaml
 
 from rvr_v3.cli import main
 from rvr_v3.jsonrpc import ERROR_SECURITY_DENIED, make_error, make_success
+from rvr_v3.runner import (
+    RunnerError,
+    _read_redacted_tail_lines,
+    _redact_inline_secrets,
+    _resolve_log_glob,
+)
 from rvr_v3.validation import _canonical_digest, _scenario_hash_payload
+
+
+_TEST_MAX_LOG_TAIL_BYTES = 1024 * 1024
+_TEST_MAX_LOG_SOURCE_FILES = 100
 
 
 class FakeTransport:
@@ -55,6 +65,10 @@ class FakeBridgeServer:
         self.double_clicked = False
         self.typed_value: str | None = None
         self.selected_value: str | None = None
+        self.bridge_logs = [
+            {"level": "info", "message": "login view ready"},
+            {"level": "warning", "message": "token=raw-bridge-token"},
+        ]
 
     async def transport_factory(self, _url: str, _headers: dict[str, str]) -> FakeTransport:
         transport = FakeTransport(self.response_for_request)
@@ -83,6 +97,10 @@ class FakeBridgeServer:
 
         if method == "rvr.state":
             result = self._state()
+        elif method == "rvr.tree":
+            result = self._tree()
+        elif method == "rvr.logs":
+            result = self._logs(params)
         elif method == "rvr.find":
             result = self._find(params["locator"])
         elif method == "rvr.focus":
@@ -129,6 +147,35 @@ class FakeBridgeServer:
             "appId": "live-app",
             "currentPage": self.current_page,
             "accessToken": "raw-live-token",
+        }
+
+    def _tree(self) -> dict[str, Any]:
+        return {
+            **self._binding_payload(),
+            "page": self.current_page,
+            "elements": [
+                {
+                    "testId": "login.submit",
+                    "role": "button",
+                    "page": "page.login",
+                    "visible": self.current_page == "page.login",
+                    "enabled": True,
+                },
+                {
+                    "testId": "page.home",
+                    "role": "page",
+                    "page": "page.home",
+                    "visible": self.current_page == "page.home",
+                    "enabled": True,
+                },
+            ],
+        }
+
+    def _logs(self, params: dict[str, Any]) -> dict[str, Any]:
+        tail_lines = int(params.get("tailLines", 200))
+        return {
+            **self._binding_payload(),
+            "entries": self.bridge_logs[-tail_lines:],
         }
 
     def _find(self, locator: dict[str, Any]) -> dict[str, Any]:
@@ -741,6 +788,191 @@ evidence:
     assert server.requests
     assert all(request["params"]["bridgeSessionId"] == "session-live" for request in server.requests)
     assert all(request["params"]["windowBinding"] == "window-live" for request in server.requests)
+
+
+def test_live_run_records_configured_log_tail_feedback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, scenario, locators, runtime, output_dir = arrange_root(tmp_path)
+    client_log_root = tmp_path / "client-logs"
+    runtime.write_text(
+        """
+apiVersion: runtime-validation-runner-v3/v1
+kind: RuntimeConfig
+metadata:
+  env: live-test
+envFile: .env
+secrets:
+  LOGIN_PASSWORD:
+    env: RVR_TEST_LOGIN_PASSWORD
+evidence:
+  mode: redacted-summary
+  logs:
+    tailLines: 2
+    rootEnv: RVR_CLIENT_LOG_ROOT
+    sources:
+      - name: app
+        pathEnv: RVR_APP_LOG_PATH
+      - name: rotated
+        globEnv: RVR_APP_LOG_GLOB
+      - name: bridge
+        bridge: true
+""",
+        encoding="utf-8",
+    )
+    write_json(
+        client_log_root / "client.log",
+        {
+            "note": "json logs are not used here",
+        },
+    )
+    (client_log_root / "client.log").write_text(
+        "\n".join(
+            [
+                "ignored old line",
+                "login submitted",
+                "password=raw-log-password token=raw-log-token",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (client_log_root / "client-1.log").write_text(
+        "\n".join(
+            [
+                "ignored rotated line",
+                "rotated login completed",
+                "api_key=raw-rotated-key",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    (root / ".env").write_text(
+        "\n".join(
+            [
+                f"RVR_CLIENT_LOG_ROOT={client_log_root.as_posix()}",
+                "RVR_APP_LOG_PATH=client.log",
+                "RVR_APP_LOG_GLOB=client-*.log",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    server = FakeBridgeServer()
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+
+    assert main(
+        [
+            "run",
+            *live_options(root, output_dir),
+            "--scenario",
+            str(scenario.relative_to(root)),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--runtime-config",
+            str(runtime.relative_to(root)),
+            "--proof-mode",
+            "live",
+        ]
+    ) == 0
+
+    run_dir = latest_run(output_dir)
+    trace = read_json(run_dir / "trace.json")
+    summary = read_json(run_dir / "summary.json")
+    feedback_refs = [
+        path
+        for entry in trace["entries"]  # type: ignore[index]
+        if isinstance(entry, dict)
+        for path in entry.get("evidencePaths", [])
+    ]
+    assert feedback_refs == ["sanitized/live-feedback/step-001-click.json"]
+    feedback = read_json(run_dir / feedback_refs[0])
+    feedback_text = json.dumps(feedback)
+    assert feedback["action"]["action"] == "click"
+    assert feedback["postActionState"]["currentPage"] == "page.home"
+    assert feedback["postActionTree"]["page"] == "page.home"
+    assert feedback["logTail"]["sources"][0]["name"] == "app"
+    assert feedback["logTail"]["sources"][0]["root"] == "env:RVR_CLIENT_LOG_ROOT"
+    assert feedback["logTail"]["sources"][0]["lines"] == [
+        "login submitted",
+        "password=[REDACTED_SECRET] token=[REDACTED_SECRET]",
+    ]
+    assert feedback["logTail"]["sources"][0]["pathEnv"] == "RVR_APP_LOG_PATH"
+    assert feedback["logTail"]["sources"][1]["name"] == "rotated"
+    assert feedback["logTail"]["sources"][1]["root"] == "env:RVR_CLIENT_LOG_ROOT"
+    assert feedback["logTail"]["sources"][1]["globEnv"] == "RVR_APP_LOG_GLOB"
+    assert feedback["logTail"]["sources"][1]["files"][0]["lines"] == [
+        "rotated login completed",
+        "api_key=[REDACTED_SECRET]",
+    ]
+    assert feedback["logTail"]["sources"][2]["name"] == "bridge"
+    assert "raw-log-password" not in feedback_text
+    assert "raw-log-token" not in feedback_text
+    assert "raw-rotated-key" not in feedback_text
+    assert "raw-bridge-token" not in feedback_text
+    assert "sanitized/live-feedback/step-001-click.json" in summary["sanitizedArtifacts"]
+    assert "rvr.logs" in [request["method"] for request in server.requests]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            "Authorization: Bearer bridge-token-value",
+            "Authorization: Bearer [REDACTED_SECRET]",
+        ),
+        (
+            '{"authorization": "Bearer json-bearer-value"}',
+            '{"authorization": "Bearer [REDACTED_SECRET]"}',
+        ),
+        ("accessToken: access-token-value", "accessToken: [REDACTED_SECRET]"),
+        ('{"password": "json-password-value"}', '{"password": "[REDACTED_SECRET]"}'),
+        ("secret : spaced-secret-value", "secret : [REDACTED_SECRET]"),
+    ],
+)
+def test_inline_log_redaction_covers_common_secret_formats(raw: str, expected: str) -> None:
+    assert _redact_inline_secrets(raw) == expected
+
+
+def test_log_tail_bounds_bytes_for_a_single_long_line(tmp_path: Path) -> None:
+    log_path = tmp_path / "client.log"
+    log_path.write_text(
+        "discarded-prefix" + "x" * (_TEST_MAX_LOG_TAIL_BYTES * 2) + " token=tail-secret",
+        encoding="utf-8",
+    )
+
+    lines = _read_redacted_tail_lines(log_path, tail_lines=1)
+
+    assert len(lines) == 1
+    assert not lines[0].startswith("discarded-prefix")
+    assert len(lines[0].encode("utf-8")) <= _TEST_MAX_LOG_TAIL_BYTES + 32
+    assert "tail-secret" not in lines[0]
+
+
+def test_log_glob_rejects_too_many_matching_files(tmp_path: Path) -> None:
+    for index in range(_TEST_MAX_LOG_SOURCE_FILES + 1):
+        (tmp_path / f"client-{index:03d}.log").write_text("ready\n", encoding="utf-8")
+
+    with pytest.raises(RunnerError, match="matched too many files"):
+        _resolve_log_glob(tmp_path, "client-*.log")
+
+
+def test_log_glob_allows_no_rotated_files_yet(tmp_path: Path) -> None:
+    assert _resolve_log_glob(tmp_path, "client-*.log") == []
+
+
+def test_log_read_error_does_not_expose_absolute_path(tmp_path: Path) -> None:
+    unreadable_path = tmp_path / "client.log"
+    unreadable_path.mkdir()
+
+    with pytest.raises(RunnerError) as exc_info:
+        _read_redacted_tail_lines(unreadable_path, tail_lines=1)
+
+    assert unreadable_path.name in str(exc_info.value)
+    assert str(unreadable_path.resolve()) not in str(exc_info.value)
 
 
 def test_live_run_waits_before_failing_page_transition_postcondition(

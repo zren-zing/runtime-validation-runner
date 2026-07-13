@@ -21,3 +21,13 @@ secrets:
 evidence:
   mode: redacted-summary
   failureRestrictedEvidence: true
+  logs:
+    tailLines: 200
+    rootEnv: RVR_V3_CLIENT_LOG_ROOT
+    sources:
+      - name: app
+        pathEnv: RVR_V3_APP_LOG_PATH
+      - name: rotated-app
+        globEnv: RVR_V3_APP_LOG_GLOB
+      - name: bridge
+        bridge: true

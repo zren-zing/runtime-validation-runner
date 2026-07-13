@@ -62,6 +62,9 @@ class BridgeClient:
     async def tree(self) -> dict[str, Any]:
         return _require_mapping(await self.call("rvr.tree"))
 
+    async def logs(self, *, tail_lines: int) -> dict[str, Any]:
+        return _require_mapping(await self.call("rvr.logs", {"tailLines": tail_lines}))
+
     async def find(self, locator: dict[str, Any]) -> dict[str, Any]:
         return _require_mapping(await self.call("rvr.find", {"locator": locator}))
 
@@ -229,6 +232,8 @@ def _require_mapping(result: Any) -> dict[str, Any]:
 def _requires_binding_evidence(method: str) -> bool:
     return method in {
         "rvr.state",
+        "rvr.tree",
+        "rvr.logs",
         "rvr.click",
         "rvr.rightClick",
         "rvr.doubleClick",

@@ -845,6 +845,95 @@ def test_evidence_policy_must_use_redacted_summary(tmp_path: Path) -> None:
         validate_documents(scenario, locators, runtime_config)
 
 
+def test_runtime_log_sources_require_explicit_source_kind(tmp_path: Path) -> None:
+    scenario, locators, runtime_config = validation_docs(
+        tmp_path,
+        runtime_extra="""
+  logs:
+    tailLines: 200
+    sources:
+      - name: app
+        path: logs/app.log
+        glob: logs/*.log
+""",
+    )
+
+    with pytest.raises(
+        ValidationError,
+        match="Runtime config evidence.logs.sources\\[0\\] must define exactly one of path, pathEnv, glob, globEnv, or bridge",
+    ):
+        validate_documents(scenario, locators, runtime_config)
+
+
+def test_runtime_log_sources_accept_file_glob_and_bridge_sources(tmp_path: Path) -> None:
+    scenario, locators, runtime_config = validation_docs(
+        tmp_path,
+        runtime_extra="""
+  logs:
+    tailLines: 200
+    rootEnv: RVR_CLIENT_LOG_ROOT
+    sources:
+      - name: app
+        path: logs/app.log
+      - name: rotated
+        glob: logs/app-*.log
+      - name: app-from-env
+        pathEnv: RVR_APP_LOG_PATH
+      - name: rotated-from-env
+        globEnv: RVR_APP_LOG_GLOB
+      - name: bridge
+        bridge: true
+""",
+    )
+
+    result = validate_documents(scenario, locators, runtime_config)
+
+    assert result.ok is True
+
+
+def test_runtime_log_sources_reject_multiple_log_roots(tmp_path: Path) -> None:
+    scenario, locators, runtime_config = validation_docs(
+        tmp_path,
+        runtime_extra="""
+  logs:
+    root: logs
+    rootEnv: RVR_CLIENT_LOG_ROOT
+    sources:
+      - name: app
+        path: app.log
+""",
+    )
+
+    with pytest.raises(ValidationError, match="Runtime config evidence.logs must define at most one of root or rootEnv"):
+        validate_documents(scenario, locators, runtime_config)
+
+
+@pytest.mark.parametrize(
+    "runtime_extra",
+    [
+        """
+  logs:
+    rootEnv: INVALID-ROOT-ENV
+""",
+        """
+  logs:
+    sources:
+      - pathEnv: INVALID-PATH-ENV
+""",
+        """
+  logs:
+    sources:
+      - globEnv: INVALID-GLOB-ENV
+""",
+    ],
+)
+def test_runtime_log_sources_reject_invalid_environment_names(tmp_path: Path, runtime_extra: str) -> None:
+    scenario, locators, runtime_config = validation_docs(tmp_path, runtime_extra=runtime_extra)
+
+    with pytest.raises(ValidationError, match="must be a valid environment variable name"):
+        validate_documents(scenario, locators, runtime_config)
+
+
 def test_runtime_config_accepts_env_file_and_bridge_defaults(tmp_path: Path) -> None:
     scenario, locators, runtime_config = validation_docs(
         tmp_path,

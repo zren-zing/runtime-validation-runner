@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,6 +14,7 @@ API_VERSION = "runtime-validation-runner-v3/v1"
 MUTATING_ACTIONS = {"click", "delete_if_exists", "select", "toggle", "type"}
 DESTRUCTIVE_ACTIONS = {"delete_if_exists"}
 INPUT_LIKE_ROLES = {"combobox", "input", "password", "searchbox", "textbox"}
+_ENV_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 class ValidationError(ValueError):
@@ -48,6 +50,7 @@ def validate_documents(
         errors.append("Runtime config evidence.mode must be redacted-summary")
     _validate_runtime_env_file(runtime_config.raw, errors)
     _validate_runtime_bridge(runtime_config.raw, errors)
+    _validate_runtime_log_sources(runtime_config.raw, errors)
 
     steps = _validate_step_block(scenario.raw, "steps", errors)
     cleanup_steps = _validate_step_block(scenario.raw, "cleanup", errors)
@@ -307,6 +310,82 @@ def _validate_runtime_bridge(raw: dict[str, Any], errors: list[str]) -> None:
         value = bridge.get(key)
         if value is not None and not isinstance(value, str):
             errors.append(f"Runtime config bridge.{key} must be a string")
+    _validate_env_name(bridge.get("tokenEnv"), "Runtime config bridge.tokenEnv", errors)
+
+
+def _validate_runtime_log_sources(raw: dict[str, Any], errors: list[str]) -> None:
+    evidence = _mapping(raw.get("evidence"))
+    logs = evidence.get("logs")
+    if logs is None:
+        return
+    if not isinstance(logs, dict):
+        errors.append("Runtime config evidence.logs must be a mapping")
+        return
+    root_kinds = [
+        key
+        for key in ("root", "rootEnv")
+        if key in logs and logs.get(key) not in (None, False, "")
+    ]
+    if len(root_kinds) > 1:
+        errors.append("Runtime config evidence.logs must define at most one of root or rootEnv")
+    if "root" in logs and not isinstance(logs.get("root"), str):
+        errors.append("Runtime config evidence.logs.root must be a string")
+    if "rootEnv" in logs and not isinstance(logs.get("rootEnv"), str):
+        errors.append("Runtime config evidence.logs.rootEnv must be a string")
+    _validate_env_name(logs.get("rootEnv"), "Runtime config evidence.logs.rootEnv", errors)
+    tail_lines = logs.get("tailLines")
+    if tail_lines is not None:
+        try:
+            parsed_tail_lines = int(tail_lines)
+        except (TypeError, ValueError):
+            errors.append("Runtime config evidence.logs.tailLines must be an integer")
+        else:
+            if parsed_tail_lines < 1:
+                errors.append("Runtime config evidence.logs.tailLines must be at least 1")
+    sources = logs.get("sources", [])
+    if not isinstance(sources, list):
+        errors.append("Runtime config evidence.logs.sources must be a list")
+        return
+    for index, source in enumerate(sources):
+        if not isinstance(source, dict):
+            errors.append(f"Runtime config evidence.logs.sources[{index}] must be a mapping")
+            continue
+        source_kinds = [
+            key
+            for key in ("path", "pathEnv", "glob", "globEnv", "bridge")
+            if key in source and source.get(key) not in (None, False, "")
+        ]
+        if len(source_kinds) != 1:
+            errors.append(
+                f"Runtime config evidence.logs.sources[{index}] must define exactly one of path, pathEnv, glob, globEnv, or bridge"
+            )
+        if "path" in source and not isinstance(source.get("path"), str):
+            errors.append(f"Runtime config evidence.logs.sources[{index}].path must be a string")
+        if "pathEnv" in source and not isinstance(source.get("pathEnv"), str):
+            errors.append(f"Runtime config evidence.logs.sources[{index}].pathEnv must be a string")
+        _validate_env_name(
+            source.get("pathEnv"),
+            f"Runtime config evidence.logs.sources[{index}].pathEnv",
+            errors,
+        )
+        if "glob" in source and not isinstance(source.get("glob"), str):
+            errors.append(f"Runtime config evidence.logs.sources[{index}].glob must be a string")
+        if "globEnv" in source and not isinstance(source.get("globEnv"), str):
+            errors.append(f"Runtime config evidence.logs.sources[{index}].globEnv must be a string")
+        _validate_env_name(
+            source.get("globEnv"),
+            f"Runtime config evidence.logs.sources[{index}].globEnv",
+            errors,
+        )
+        if "bridge" in source and source.get("bridge") is not True:
+            errors.append(f"Runtime config evidence.logs.sources[{index}].bridge must be true")
+        if "name" in source and not isinstance(source.get("name"), str):
+            errors.append(f"Runtime config evidence.logs.sources[{index}].name must be a string")
+
+
+def _validate_env_name(value: Any, label: str, errors: list[str]) -> None:
+    if isinstance(value, str) and value and not _ENV_NAME_PATTERN.fullmatch(value):
+        errors.append(f"{label} must be a valid environment variable name")
 
 
 def _is_write_scenario(raw: dict[str, Any]) -> bool:

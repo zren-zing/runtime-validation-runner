@@ -10,6 +10,9 @@ class BridgeBackend(Protocol):
     def tree(self) -> dict[str, Any]:
         ...
 
+    def logs(self, *, tail_lines: int) -> dict[str, Any]:
+        ...
+
     def find(self, locator: dict[str, Any]) -> dict[str, Any]:
         ...
 
