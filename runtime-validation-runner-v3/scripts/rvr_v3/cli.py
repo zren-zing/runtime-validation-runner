@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 COMMANDS = (
+    "config",
     "validate",
     "observe",
     "act",
@@ -45,6 +46,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _help_for_command(command: str) -> str:
+    if command == "config":
+        return "Materialize or inspect project-local runtime configuration."
     if command == "validate":
         return "Validate scenario, locator, and runtime config documents."
     if command == "observe":
@@ -75,6 +78,8 @@ def _help_for_command(command: str) -> str:
 
 
 def _handler_for_command(command: str):
+    if command == "config":
+        return handle_config
     if command == "validate":
         return handle_validate
     if command == "observe":
@@ -105,7 +110,9 @@ def _handler_for_command(command: str):
 
 
 def add_options_for_command(parser: argparse.ArgumentParser, command: str) -> None:
-    if command == "validate":
+    if command == "config":
+        add_config_options(parser)
+    elif command == "validate":
         add_validate_options(parser)
     elif command == "observe":
         add_observe_options(parser)
@@ -137,6 +144,13 @@ def add_options_for_command(parser: argparse.ArgumentParser, command: str) -> No
 
 def add_json_option(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--json", action="store_true", dest="as_json")
+
+
+def add_config_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--automation-root")
+    parser.add_argument("--runtime-config", default="config/runtime.yaml")
+    parser.add_argument("--init", action="store_true", dest="initialize")
+    add_json_option(parser)
 
 
 def add_validate_options(parser: argparse.ArgumentParser) -> None:
@@ -300,6 +314,42 @@ def handle_not_implemented(args: argparse.Namespace) -> int:
     else:
         print(message, file=sys.stderr)
     return 2
+
+
+def handle_config(args: argparse.Namespace) -> int:
+    from rvr_v3.runtime_config_preflight import (
+        ConfigPreflightError,
+        inspect_runtime_config,
+        materialize_runtime_config,
+    )
+
+    if not args.automation_root:
+        return _print_command_error(args, "Missing required option(s): --automation-root", status=2)
+    try:
+        result = (
+            materialize_runtime_config(args.automation_root)
+            if args.initialize
+            else inspect_runtime_config(args.automation_root, args.runtime_config)
+        )
+    except ConfigPreflightError as error:
+        if args.as_json:
+            print(json.dumps({"ok": False, "command": "config", "error": str(error), **error.result.as_dict()}))
+        else:
+            print(f"config failed: {error}", file=sys.stderr)
+        return error.status
+    except Exception as error:
+        return _print_command_error(args, str(error), status=1)
+
+    status = 0 if args.initialize or result.ready else 1
+    if args.as_json:
+        print(json.dumps({"ok": status == 0, "command": "config", **result.as_dict()}))
+    else:
+        print("config initialized" if args.initialize else ("config ready" if result.ready else "config incomplete"))
+        if not result.ready:
+            for group, names in result.missing.items():
+                if names:
+                    print(f"{group}: {', '.join(names)}", file=sys.stderr)
+    return status
 
 
 def handle_validate(args: argparse.Namespace) -> int:

@@ -26,10 +26,11 @@ operators should not rely on a globally installed `rvr-v3` console script.
 
 ## Command Set
 
-The first CLI has thirteen commands:
+The first CLI has fourteen commands:
 
 <!-- COMMANDS:START -->
 ```text
+config
 validate
 observe
 act
@@ -45,6 +46,34 @@ review
 release-gate
 ```
 <!-- COMMANDS:END -->
+
+## config
+
+Materialize or inspect project-local runtime configuration without printing
+configuration values.
+
+First use:
+
+```powershell
+python scripts/rvr_v3.py config --automation-root <root> --init
+```
+
+This creates missing `config/runtime.yaml`, `.env`,
+`config/runtime.example.yaml`, and `config/runtime.env.example` files without
+overwriting existing files. It also adds `.env` and `config/runtime.yaml` to
+the consumer root `.gitignore`. Successful materialization exits with status
+0 even when the newly copied files still contain placeholders.
+
+Read-only status:
+
+```powershell
+python scripts/rvr_v3.py config --automation-root <root> --runtime-config config/runtime.yaml --json
+```
+
+Status exits with 0 only when the known inventory is configured. Missing,
+empty, invalid, or placeholder values produce status 1. Human and JSON output
+contain destination paths and missing key names only; `.env` and process
+environment values are never emitted.
 
 ## validate
 
