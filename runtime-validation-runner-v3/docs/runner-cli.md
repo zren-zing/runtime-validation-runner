@@ -74,6 +74,21 @@ deterministic authoring and CI lane and always writes `releaseReady: false`.
 Live bridge mode connects through the token-protected loopback bridge and is
 the only runner proof mode that may write `releaseReady: true`.
 
+For `run`, live bridge options may be preconfigured in runtime config:
+
+```yaml
+envFile: .env
+bridge:
+  url: ws://127.0.0.1:17345
+  tokenEnv: RVR_V3_BRIDGE_TOKEN
+  bridgeSessionId: <bridge-session-id>
+  windowBinding: <window-binding>
+```
+
+When `envFile` is set and the file exists, the runner loads it before resolving
+`secretRef` values or the bridge token. Existing process environment variables
+take precedence over values loaded from the file.
+
 ## observe
 
 Connect to the selected backend and print the current reduced state.
@@ -220,6 +235,7 @@ Command shapes:
 ```text
 python scripts/rvr_v3.py run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --fixture <bridge-fixture-json> --output-dir <output-dir>
 python scripts/rvr_v3.py run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --bridge-url ws://127.0.0.1:<port> --token-env <ENV_NAME> --bridge-session-id <id> --window-binding <binding> --proof-mode live --output-dir <output-dir>
+python scripts/rvr_v3.py run --automation-root <root> --scenario <reviewed-scenario-yaml> --locators <reviewed-locators-yaml> --runtime-config <runtime-config-yaml> --proof-mode live --output-dir <output-dir>
 ```
 
 ## export

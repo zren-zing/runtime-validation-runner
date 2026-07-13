@@ -681,6 +681,68 @@ def test_run_can_write_live_success_record(
     assert result["locatorHash"] == _canonical_digest(locator_doc)
 
 
+def test_run_can_use_runtime_configured_live_bridge_and_env_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, scenario, locators, runtime, output_dir = arrange_root(tmp_path)
+    runtime.write_text(
+        """
+apiVersion: runtime-validation-runner-v3/v1
+kind: RuntimeConfig
+metadata:
+  env: live-test
+envFile: .env
+bridge:
+  url: ws://127.0.0.1:8765
+  tokenEnv: RVR_LIVE_TOKEN
+  bridgeSessionId: session-live
+  windowBinding: window-live
+secrets:
+  LOGIN_PASSWORD:
+    env: RVR_TEST_LOGIN_PASSWORD
+evidence:
+  mode: redacted-summary
+""",
+        encoding="utf-8",
+    )
+    (root / ".env").write_text(
+        "\n".join(
+            [
+                "RVR_LIVE_TOKEN=secret-token",
+                "RVR_TEST_LOGIN_PASSWORD=raw-password-value",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("RVR_LIVE_TOKEN", raising=False)
+    server = FakeBridgeServer()
+    install_fake_bridge(monkeypatch, server)
+
+    assert main(
+        [
+            "run",
+            "--automation-root",
+            str(root),
+            "--scenario",
+            str(scenario.relative_to(root)),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--runtime-config",
+            str(runtime.relative_to(root)),
+            "--output-dir",
+            str(output_dir.relative_to(root)),
+            "--proof-mode",
+            "live",
+        ]
+    ) == 0
+
+    assert server.requests
+    assert all(request["params"]["bridgeSessionId"] == "session-live" for request in server.requests)
+    assert all(request["params"]["windowBinding"] == "window-live" for request in server.requests)
+
+
 def test_live_run_waits_before_failing_page_transition_postcondition(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

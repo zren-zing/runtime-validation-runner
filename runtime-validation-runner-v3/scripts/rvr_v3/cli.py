@@ -557,16 +557,9 @@ def handle_run(args: argparse.Namespace) -> int:
             f"Missing required option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}",
             status=2,
         )
-    backend_error = _backend_option_error(args)
+    backend_error = _run_backend_option_error(args)
     if backend_error is not None:
         return _print_command_error(args, backend_error, status=2)
-    expected_proof_mode = "live" if args.bridge_url else "fixture"
-    if args.proof_mode != expected_proof_mode:
-        return _print_command_error(
-            args,
-            f"--proof-mode {args.proof_mode} does not match selected {expected_proof_mode} backend",
-            status=2,
-        )
 
     try:
         result = run(
@@ -845,6 +838,12 @@ def _backend_option_error(args: argparse.Namespace) -> str | None:
         ]
         if missing:
             return f"Missing required live option(s): {', '.join('--' + name.replace('_', '-') for name in missing)}"
+    return None
+
+
+def _run_backend_option_error(args: argparse.Namespace) -> str | None:
+    if getattr(args, "fixture", None) and getattr(args, "bridge_url", None):
+        return "--fixture and --bridge-url are mutually exclusive"
     return None
 
 

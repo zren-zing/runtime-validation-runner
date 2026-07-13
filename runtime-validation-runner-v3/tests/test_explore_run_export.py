@@ -997,6 +997,53 @@ def test_run_executes_fixture_type_and_select_steps_with_values(
     }
 
 
+def test_run_loads_secret_refs_from_runtime_env_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("RVR_TEST_LOGIN_PASSWORD", raising=False)
+    scenario = scenario_payload(
+        steps=[
+            {
+                "action": "type",
+                "target": "login.username",
+                "value": {"secretRef": "LOGIN_PASSWORD"},
+                "postcondition": {
+                    "target": "login.username",
+                    "property": "visible",
+                    "equals": True,
+                },
+            }
+        ],
+    )
+    root, scenario_path, locators_path, runtime, fixture, output_dir = arrange_root(
+        tmp_path,
+        scenario=scenario,
+    )
+    runtime.write_text(
+        """
+apiVersion: runtime-validation-runner-v3/v1
+kind: RuntimeConfig
+metadata:
+  env: test
+envFile: .env
+secrets:
+  LOGIN_PASSWORD:
+    env: RVR_TEST_LOGIN_PASSWORD
+evidence:
+  mode: redacted-summary
+""",
+        encoding="utf-8",
+    )
+    (root / ".env").write_text("RVR_TEST_LOGIN_PASSWORD=env-file-password\n", encoding="utf-8")
+
+    assert run_scenario(root, scenario_path, locators_path, runtime, fixture, output_dir) == 0
+
+    trace_text = (latest_run(output_dir) / "trace.json").read_text(encoding="utf-8")
+    assert "env-file-password" not in trace_text
+    assert "LOGIN_PASSWORD" in trace_text
+
+
 def test_run_rejects_live_proof_mode_before_creating_output(tmp_path: Path) -> None:
     root, scenario, locators, runtime, fixture, output_dir = arrange_root(tmp_path)
 

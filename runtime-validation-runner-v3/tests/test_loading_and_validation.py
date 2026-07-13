@@ -845,6 +845,40 @@ def test_evidence_policy_must_use_redacted_summary(tmp_path: Path) -> None:
         validate_documents(scenario, locators, runtime_config)
 
 
+def test_runtime_config_accepts_env_file_and_bridge_defaults(tmp_path: Path) -> None:
+    scenario, locators, runtime_config = validation_docs(
+        tmp_path,
+        runtime_extra="""
+envFile: .env
+bridge:
+  url: ws://127.0.0.1:17345
+  tokenEnv: RVR_V3_BRIDGE_TOKEN
+  bridgeSessionId: session-live
+  windowBinding: window-live
+""",
+    )
+
+    result = validate_documents(scenario, locators, runtime_config)
+
+    assert result.ok is True
+
+
+def test_runtime_config_rejects_invalid_env_file_and_bridge_defaults(tmp_path: Path) -> None:
+    scenario, locators, runtime_config = validation_docs(
+        tmp_path,
+        runtime_extra="""
+envFile:
+  path: .env
+bridge:
+  url: 17345
+  tokenEnv: RVR_V3_BRIDGE_TOKEN
+""",
+    )
+
+    with pytest.raises(ValidationError, match="Runtime config envFile must be a string"):
+        validate_documents(scenario, locators, runtime_config)
+
+
 def test_manual_review_state_without_review_stamp_fails(tmp_path: Path) -> None:
     scenario, locators, runtime_config = validation_docs(
         tmp_path,

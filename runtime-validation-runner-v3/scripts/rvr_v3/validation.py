@@ -46,6 +46,8 @@ def validate_documents(
 
     if _evidence_mode(runtime_config.raw) != "redacted-summary":
         errors.append("Runtime config evidence.mode must be redacted-summary")
+    _validate_runtime_env_file(runtime_config.raw, errors)
+    _validate_runtime_bridge(runtime_config.raw, errors)
 
     steps = _validate_step_block(scenario.raw, "steps", errors)
     cleanup_steps = _validate_step_block(scenario.raw, "cleanup", errors)
@@ -286,6 +288,25 @@ def _canonical_digest(value: Any) -> str:
 def _evidence_mode(raw: dict[str, Any]) -> str:
     evidence = _mapping(raw.get("evidence"))
     return str(evidence.get("mode", ""))
+
+
+def _validate_runtime_env_file(raw: dict[str, Any], errors: list[str]) -> None:
+    env_file = raw.get("envFile")
+    if env_file is not None and not isinstance(env_file, str):
+        errors.append("Runtime config envFile must be a string")
+
+
+def _validate_runtime_bridge(raw: dict[str, Any], errors: list[str]) -> None:
+    bridge = raw.get("bridge")
+    if bridge is None:
+        return
+    if not isinstance(bridge, dict):
+        errors.append("Runtime config bridge must be a mapping")
+        return
+    for key in ("url", "tokenEnv", "bridgeSessionId", "windowBinding"):
+        value = bridge.get(key)
+        if value is not None and not isinstance(value, str):
+            errors.append(f"Runtime config bridge.{key} must be a string")
 
 
 def _is_write_scenario(raw: dict[str, Any]) -> bool:

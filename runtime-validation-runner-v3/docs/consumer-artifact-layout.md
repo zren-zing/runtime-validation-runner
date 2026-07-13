@@ -43,11 +43,13 @@ Track:
 - `locators/*.yaml`
 - sanitized deterministic `fixtures/*.json`
 - `config/runtime.example.yaml`
+- `config/runtime.env.example`
 - local README or ownership notes
 
 Do not track:
 
 - real runtime config with credentials
+- local `.env` files containing bridge tokens, usernames, or passwords
 - raw screenshots
 - raw bridge tree dumps from real users
 - logs with local paths or business data

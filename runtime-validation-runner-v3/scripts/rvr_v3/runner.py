@@ -4,6 +4,7 @@ import hashlib
 import asyncio
 import json
 import os
+import re
 import sys
 import uuid
 from copy import deepcopy
@@ -39,6 +40,7 @@ _OBSERVED_STATE_PROPERTY_KEYS = {
 _OBSERVED_SECRET_VALUE_FIELDS = {"text", "value"}
 _SENSITIVE_TARGET_CONTEXT_FIELDS = {"name", "role", "secretRef", "secret_ref", "testId"}
 _SENSITIVE_TARGET_CONTEXT_PARTS = (*_SENSITIVE_KEY_PARTS, "key")
+_ENV_FILE_KEY_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _DETERMINISTIC_FIXTURE_PLANS: dict[str, dict[str, Any]] = {
     "focus username": {
         "goal": "focus username",
@@ -358,6 +360,12 @@ def run(
     scenario_doc = load_scenario(automation_root, scenario)
     locator_set = load_locators(automation_root, locators)
     runtime_doc = load_runtime_config(automation_root, runtime_config)
+    _load_runtime_env_file(automation_root, runtime_doc.raw)
+    runtime_bridge = _runtime_bridge_defaults(runtime_doc.raw) if fixture is None else {}
+    bridge_url = bridge_url or runtime_bridge.get("bridge_url")
+    token_env = token_env or runtime_bridge.get("token_env")
+    bridge_session_id = bridge_session_id or runtime_bridge.get("bridge_session_id")
+    window_binding = window_binding or runtime_bridge.get("window_binding")
     validate_documents(scenario_doc, locator_set, runtime_doc)
     if _review_state(scenario_doc.metadata) != "reviewed":
         raise RunnerError("Regression run requires reviewed scenario", status=2)
@@ -521,6 +529,7 @@ def _resolve_value_action_input(
         if runtime_config is None:
             raise RunnerError("--secret-ref requires --runtime-config", status=2)
         runtime_doc = load_runtime_config(automation_root, runtime_config)
+        _load_runtime_env_file(automation_root, runtime_doc.raw)
         return {
             "value": _runtime_secret_value(runtime_doc.raw, secret_ref),
             "secret": True,
@@ -558,6 +567,60 @@ def _runtime_secret_value(runtime_config: dict[str, Any], secret_ref: str) -> st
     if value is None:
         raise RunnerError(f"Environment variable for secretRef {secret_ref} is not set", status=2)
     return value
+
+
+def _load_runtime_env_file(automation_root: str | Path, runtime_config: dict[str, Any]) -> None:
+    env_file = runtime_config.get("envFile")
+    if env_file in (None, False, ""):
+        return
+    if not isinstance(env_file, str):
+        raise RunnerError("Runtime config envFile must be a string", status=2)
+    path = _resolve_path_under_root(automation_root, env_file, must_exist=False)
+    if not path.is_file():
+        return
+    try:
+        lines = path.read_text(encoding="utf-8-sig").splitlines()
+    except OSError as error:
+        raise RunnerError(f"Could not read runtime env file: {Path(env_file).as_posix()}") from error
+    for line_number, raw_line in enumerate(lines, start=1):
+        parsed = _parse_env_file_line(raw_line)
+        if parsed is None:
+            continue
+        key, value = parsed
+        if not _ENV_FILE_KEY_PATTERN.match(key):
+            raise RunnerError(f"Invalid env key in {env_file}:{line_number}", status=2)
+        os.environ.setdefault(key, value)
+
+
+def _parse_env_file_line(raw_line: str) -> tuple[str, str] | None:
+    line = raw_line.strip()
+    if not line or line.startswith("#"):
+        return None
+    if line.startswith("export "):
+        line = line[len("export ") :].lstrip()
+    if "=" not in line:
+        return None
+    key, value = line.split("=", 1)
+    key = key.strip()
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+        value = value[1:-1]
+    return key, value
+
+
+def _runtime_bridge_defaults(runtime_config: dict[str, Any]) -> dict[str, str]:
+    bridge = _mapping(runtime_config.get("bridge"))
+    defaults: dict[str, str] = {}
+    values = {
+        "bridge_url": bridge.get("url"),
+        "token_env": bridge.get("tokenEnv"),
+        "bridge_session_id": bridge.get("bridgeSessionId"),
+        "window_binding": bridge.get("windowBinding"),
+    }
+    for key, value in values.items():
+        if isinstance(value, str) and value:
+            defaults[key] = value
+    return defaults
 
 
 def _deterministic_fixture_plan(goal: str) -> dict[str, Any]:

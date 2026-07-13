@@ -30,11 +30,12 @@ defaults:
 steps:
   - action: type
     target: login.username
-    value: ${username}
+    value:
+      secretRef: username
   - action: type
     target: login.password
     value:
-      secretRef: LOGIN_PASSWORD
+      secretRef: password
   - action: click
     target: login.submit
   - action: wait
@@ -94,7 +95,8 @@ locators:
 - Write scenarios must declare cleanup or a final-state assertion that proves
   the data is recoverable and not polluting shared state.
 - Secret values use `secretRef`, never inline literals.
-- Ordinary username/password login may use `secretRef` for password fields.
+- Ordinary username/password login may use `secretRef` entries backed by
+  runtime config `secrets`.
 - MFA, CAPTCHA, and external identity challenge flows are out of scope for the
   MVP.
 - Successful agent exploration exports generated drafts, not reviewed truth.
