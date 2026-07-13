@@ -177,6 +177,23 @@ def test_no_docs_claim_manual_artifact_preparation_is_required_for_author() -> N
             assert phrase not in text, f"{path} still contains {phrase!r}"
 
 
+def test_skill_defines_first_use_runtime_configuration_preflight() -> None:
+    skill_text = SKILL.read_text(encoding="utf-8")
+
+    required_guidance = (
+        "## Runtime configuration preflight",
+        "`<automation-root>/config/runtime.yaml`",
+        "`<automation-root>/.env`",
+        "`templates/runtime.example.yaml`",
+        "`templates/runtime.env.example`",
+        "report only missing key names",
+        "Do not ask the user to paste secret values into chat",
+        "stop before any live mutation",
+    )
+    for guidance in required_guidance:
+        assert guidance in skill_text
+
+
 def test_subagent_contracts_are_consumed_by_workflow_tests() -> None:
     workflow_tests = [
         ROOT / "tests" / "test_author_e2e.py",

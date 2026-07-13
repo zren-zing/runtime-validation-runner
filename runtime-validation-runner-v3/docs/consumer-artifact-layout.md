@@ -17,6 +17,7 @@ Recommended consumer-owned layout:
 
 ```text
 runtime-validation/
+  .env                         # local, never tracked
   scenarios/
     login-smoke.yaml
     search-record.yaml
@@ -27,7 +28,9 @@ runtime-validation/
     bridge-tree-login.json
     bridge-tree-home.json
   config/
+    runtime.yaml               # local actual config
     runtime.example.yaml
+    runtime.env.example
   traces/
     .gitkeep
   evidence/
@@ -55,6 +58,20 @@ Do not track:
 - logs with local paths or business data
 - generated traces unless explicitly sanitized
 - restricted evidence
+
+## First-use configuration
+
+The skill performs a runtime configuration preflight before secret-backed or
+live work. It uses `config/runtime.example.yaml` and
+`config/runtime.env.example` as the discoverable parameter inventory. When
+actual files do not exist, it materializes `config/runtime.yaml` and `.env`
+without overwriting existing files.
+
+The preflight reports only missing key names and their destination file. It
+must never print `.env` values or ask for tokens and passwords in chat. Fill
+those values directly in `runtime-validation/.env`, or inject the same keys
+through CI or a secret manager. The actual files are reused on later runs, so
+setup is repeated only when a newly required key is missing.
 
 Runtime config may declare live log evidence sources under
 `evidence.logs.sources`. Keep committed examples generic, and keep real local

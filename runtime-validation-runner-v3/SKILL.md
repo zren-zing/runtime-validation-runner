@@ -52,6 +52,44 @@ JSON through the runner contract layer before acting on it.
   first-class live evidence alongside bridge `state`, `tree`, action result,
   and postcondition evidence.
 
+## Runtime configuration preflight
+
+Run this preflight before `author` or `act` needs a `secretRef`, and before
+every live `run`. Use these fixed consumer-owned paths:
+
+- actual runtime config: `<automation-root>/config/runtime.yaml`
+- local values: `<automation-root>/.env`
+- committed runtime example: `<automation-root>/config/runtime.example.yaml`
+- committed env example: `<automation-root>/config/runtime.env.example`
+
+Treat `templates/runtime.example.yaml` and
+`templates/runtime.env.example` as the canonical inventory of preconfigurable
+fields. On first use, materialize missing consumer example files from those
+templates without overwriting existing files. If the actual runtime config or
+local env file is missing, copy the matching example to its fixed actual path
+and ensure `.env` is ignored by the consumer repository.
+
+Present one concise setup summary grouped by destination. The runtime config
+group includes `bridge.url`, `bridge.tokenEnv`, `bridge.bridgeSessionId`,
+`bridge.windowBinding`, `secrets.<name>.env`, `evidence.logs.rootEnv`, and log
+source `pathEnv` / `globEnv` / `bridge` entries. The local env group includes
+the referenced bridge token, username, password, external client log root,
+log path, and log glob environment keys.
+
+Check only whether required keys are absent, empty, or still placeholders, and
+report only missing key names. Never echo `.env` values, place them in command
+arguments, or include them in prompts, traces, evidence, generated artifacts,
+or SubAgent inputs. Do not ask the user to paste secret values into chat;
+instruct them to edit `<automation-root>/.env` locally or provide the same keys
+through CI or a secret manager.
+
+Required keys depend on the operation: live bridge fields for live proof,
+every environment key referenced by a scenario `secretRef`, and every
+environment key referenced by an enabled file or glob log source. If a
+required key is missing, stop before any live mutation and show the file path
+plus missing key names. Once both actual files are ready, reuse them silently
+on later runs and repeat setup only when a newly required key is missing.
+
 ## Workflow
 
 Use `author` as the primary natural-language SubAgent workflow for generated
@@ -161,8 +199,10 @@ runner artifacts and the user goal, not hidden expected answers.
   consuming application's `runtime-validation/` directory.
 - `references/subagents/*.md`: read the specific role contract before
   dispatching that SubAgent or validating example JSON.
-- `templates/`: use as starter examples only; `author --bootstrap-locators`
-  can generate drafts without manual generated-artifact preparation.
+- `templates/`: use the runtime templates as the first-use configuration
+  inventory; the remaining files are starter examples only. `author
+  --bootstrap-locators` can generate drafts without manual generated-artifact
+  preparation.
 - `bridge/`: use for the guarded C++/Qt test-build bridge skeleton.
 - `docs/implementation-plan-v2.md`: use as implementation history and coverage
   map, not as the operator workflow.
