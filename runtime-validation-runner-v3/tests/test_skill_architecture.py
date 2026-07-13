@@ -179,6 +179,7 @@ def test_no_docs_claim_manual_artifact_preparation_is_required_for_author() -> N
 
 def test_skill_defines_first_use_runtime_configuration_preflight() -> None:
     skill_text = SKILL.read_text(encoding="utf-8")
+    normalized_skill_text = " ".join(skill_text.split())
 
     required_guidance = (
         "## Runtime configuration preflight",
@@ -192,6 +193,13 @@ def test_skill_defines_first_use_runtime_configuration_preflight() -> None:
     )
     for guidance in required_guidance:
         assert guidance in skill_text
+
+    assert "python scripts/rvr_v3.py config --automation-root <root> --init" in skill_text
+    assert (
+        "python scripts/rvr_v3.py config --automation-root <root> "
+        "--runtime-config config/runtime.yaml --json"
+    ) in skill_text
+    assert "Live `run` automatically enforces the same operation-specific preflight" in normalized_skill_text
 
 
 def test_subagent_contracts_are_consumed_by_workflow_tests() -> None:

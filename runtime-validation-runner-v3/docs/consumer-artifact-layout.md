@@ -64,8 +64,17 @@ Do not track:
 The skill performs a runtime configuration preflight before secret-backed or
 live work. It uses `config/runtime.example.yaml` and
 `config/runtime.env.example` as the discoverable parameter inventory. When
-actual files do not exist, it materializes `config/runtime.yaml` and `.env`
-without overwriting existing files.
+actual files do not exist, materialize them without overwriting existing files:
+
+```powershell
+python scripts/rvr_v3.py config --automation-root <root> --init
+```
+
+Check readiness without changing files:
+
+```powershell
+python scripts/rvr_v3.py config --automation-root <root> --runtime-config config/runtime.yaml --json
+```
 
 The preflight reports only missing key names and their destination file. It
 must never print `.env` values or ask for tokens and passwords in chat. Fill

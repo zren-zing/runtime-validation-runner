@@ -64,10 +64,24 @@ every live `run`. Use these fixed consumer-owned paths:
 
 Treat `templates/runtime.example.yaml` and
 `templates/runtime.env.example` as the canonical inventory of preconfigurable
-fields. On first use, materialize missing consumer example files from those
-templates without overwriting existing files. If the actual runtime config or
-local env file is missing, copy the matching example to its fixed actual path
-and ensure `.env` is ignored by the consumer repository.
+fields. On first use, run:
+
+```powershell
+python scripts/rvr_v3.py config --automation-root <root> --init
+```
+
+This materializes missing consumer examples and actual files without
+overwriting existing files, and ensures `.env` plus `config/runtime.yaml` are
+ignored. Status 0 means materialization succeeded; the copied values may still
+need local configuration.
+
+Before execution, inspect readiness without changing files with
+`python scripts/rvr_v3.py config --automation-root <root> --runtime-config config/runtime.yaml --json`.
+
+Read-only status is nonzero while required inventory values are missing,
+empty, malformed, or placeholders. Live `run` automatically enforces the same
+operation-specific preflight before constructing the bridge backend. `act
+--secret-ref` rejects missing or placeholder secret values before dispatch.
 
 Present one concise setup summary grouped by destination. The runtime config
 group includes `bridge.url`, `bridge.tokenEnv`, `bridge.bridgeSessionId`,
