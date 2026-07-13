@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,8 @@ class ConfigPreflightError(ValueError):
 def materialize_runtime_config(automation_root: str | Path) -> ConfigPreflightResult:
     root = Path(automation_root).resolve()
     config_dir = root / "config"
+    root.mkdir(parents=True, exist_ok=True)
+    _assert_safe_destination(root, config_dir)
     config_dir.mkdir(parents=True, exist_ok=True)
     template_root = Path(__file__).resolve().parents[2] / "templates"
     created: list[str] = []
@@ -103,12 +106,7 @@ def inspect_runtime_config(
     runtime_config: str | Path = _RUNTIME_CONFIG_PATH,
 ) -> ConfigPreflightResult:
     root = Path(automation_root).resolve()
-    files = {
-        "runtimeConfig": Path(runtime_config).as_posix(),
-        "envFile": _ENV_FILE_PATH.as_posix(),
-        "runtimeExample": _RUNTIME_EXAMPLE_PATH.as_posix(),
-        "envExample": _ENV_EXAMPLE_PATH.as_posix(),
-    }
+    files = _default_files(runtime_config)
     runtime_missing: list[str] = []
     env_missing: list[str] = []
     try:
@@ -118,6 +116,7 @@ def inspect_runtime_config(
         return _result(files, runtime_missing, env_missing)
 
     raw = runtime_doc.raw
+    files = _default_files(runtime_config, raw)
     bridge = _mapping(raw.get("bridge"))
     for key in ("url", "tokenEnv", "bridgeSessionId", "windowBinding"):
         if _is_missing_value(bridge.get(key)):
@@ -133,10 +132,18 @@ def inspect_runtime_config(
             _append_env_reference(env_names, env_name)
 
     logs = _mapping(_mapping(raw.get("evidence")).get("logs"))
+    _append_runtime_value(runtime_missing, logs, "root", "evidence.logs.root")
     _append_runtime_env_reference(runtime_missing, env_names, logs, "rootEnv", "evidence.logs.rootEnv")
     for index, source in enumerate(_sequence(logs.get("sources"))):
         if not isinstance(source, dict):
             continue
+        for key in ("path", "glob"):
+            _append_runtime_value(
+                runtime_missing,
+                source,
+                key,
+                f"evidence.logs.sources[{index}].{key}",
+            )
         for key in ("pathEnv", "globEnv"):
             if key in source:
                 _append_runtime_env_reference(
@@ -147,7 +154,8 @@ def inspect_runtime_config(
                     f"evidence.logs.sources[{index}].{key}",
                 )
 
-    env_values = _read_env_values(root / _ENV_FILE_PATH)
+    env_path = _resolve_configured_env_file(root, raw, runtime_missing)
+    env_values = _read_env_values(env_path) if env_path is not None else {}
     for env_name in sorted(set(env_names)):
         if not _ENV_NAME_PATTERN.fullmatch(env_name):
             runtime_missing.append(f"env:{env_name}")
@@ -196,10 +204,18 @@ def require_live_run_config(
             _require_env_value(env_name, runtime_missing, env_missing, label)
 
     logs = _mapping(_mapping(runtime_config.get("evidence")).get("logs"))
+    _require_container_value(logs, "root", "evidence.logs.root", runtime_missing)
     _require_container_env(logs, "rootEnv", "evidence.logs.rootEnv", runtime_missing, env_missing)
     for index, source in enumerate(_sequence(logs.get("sources"))):
         if not isinstance(source, dict):
             continue
+        for key in ("path", "glob"):
+            _require_container_value(
+                source,
+                key,
+                f"evidence.logs.sources[{index}].{key}",
+                runtime_missing,
+            )
         for key in ("pathEnv", "globEnv"):
             _require_container_env(
                 source,
@@ -209,7 +225,11 @@ def require_live_run_config(
                 env_missing,
             )
 
-    result = _result(_default_files(runtime_config_path), runtime_missing, env_missing)
+    result = _result(
+        _default_files(runtime_config_path, runtime_config),
+        runtime_missing,
+        env_missing,
+    )
     if not result.ready:
         raise ConfigPreflightError(_incomplete_message(result), result=result, status=2)
 
@@ -220,7 +240,6 @@ def require_secret_ref(
     runtime_config: dict[str, Any],
     secret_ref: str,
 ) -> str:
-    del automation_root
     runtime_missing: list[str] = []
     env_missing: list[str] = []
     secret = _mapping(_mapping(runtime_config.get("secrets")).get(secret_ref))
@@ -230,7 +249,7 @@ def require_secret_ref(
         runtime_missing.append(label)
     elif isinstance(env_name, str):
         _require_env_value(env_name, runtime_missing, env_missing, label)
-    result = _result(_default_files(), runtime_missing, env_missing)
+    result = _result(_default_files(runtime_config_document=runtime_config), runtime_missing, env_missing)
     if not result.ready:
         raise ConfigPreflightError(_incomplete_message(result), result=result, status=2)
     return os.environ[str(env_name)]
@@ -243,6 +262,7 @@ def _copy_if_missing(
     created: list[str],
     existing: list[str],
 ) -> None:
+    _assert_safe_destination(root, destination)
     relative = destination.relative_to(root).as_posix()
     if destination.exists():
         existing.append(relative)
@@ -254,12 +274,27 @@ def _copy_if_missing(
             status=1,
         )
     destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, destination)
+    try:
+        file_descriptor = os.open(
+            destination,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+            0o600,
+        )
+    except FileExistsError:
+        existing.append(relative)
+        return
+    try:
+        with source.open("rb") as source_stream, os.fdopen(file_descriptor, "wb") as destination_stream:
+            shutil.copyfileobj(source_stream, destination_stream)
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
     created.append(relative)
 
 
 def _ensure_gitignore(root: Path, created: list[str], existing: list[str]) -> None:
     path = root / ".gitignore"
+    _assert_safe_destination(root, path)
     existed = path.exists()
     lines = path.read_text(encoding="utf-8").splitlines() if existed else []
     changed = False
@@ -268,8 +303,28 @@ def _ensure_gitignore(root: Path, created: list[str], existing: list[str]) -> No
             lines.append(entry)
             changed = True
     if changed or not existed:
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        temporary = root / f".gitignore.{uuid.uuid4().hex}.tmp"
+        _assert_safe_destination(root, temporary)
+        temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.replace(temporary, path)
     (existing if existed else created).append(".gitignore")
+
+
+def _assert_safe_destination(root: Path, destination: Path) -> None:
+    resolved_root = root.resolve()
+    if destination.is_symlink():
+        raise ConfigPreflightError(
+            f"Runtime configuration destination must not be a symbolic link: {destination.name}",
+            result=_result(_default_files(), [destination.name], []),
+            status=1,
+        )
+    resolved_destination = destination.resolve(strict=False)
+    if not resolved_destination.is_relative_to(resolved_root):
+        raise ConfigPreflightError(
+            f"Runtime configuration destination escapes automation root: {destination.name}",
+            result=_result(_default_files(), [destination.name], []),
+            status=1,
+        )
 
 
 def _read_env_values(path: Path) -> dict[str, str]:
@@ -307,6 +362,16 @@ def _append_runtime_env_reference(
         _append_env_reference(env_names, value)
 
 
+def _append_runtime_value(
+    runtime_missing: list[str],
+    container: dict[str, Any],
+    key: str,
+    label: str,
+) -> None:
+    if key in container and _is_missing_value(container.get(key)):
+        runtime_missing.append(label)
+
+
 def _append_env_reference(env_names: list[str], value: Any) -> None:
     if isinstance(value, str) and value:
         env_names.append(value)
@@ -326,6 +391,33 @@ def _require_container_env(
         runtime_missing.append(label)
     elif isinstance(env_name, str):
         _require_env_value(env_name, runtime_missing, env_missing, label)
+
+
+def _require_container_value(
+    container: dict[str, Any],
+    key: str,
+    label: str,
+    runtime_missing: list[str],
+) -> None:
+    if key in container and _is_missing_value(container.get(key)):
+        runtime_missing.append(label)
+
+
+def _resolve_configured_env_file(
+    root: Path,
+    runtime_config: dict[str, Any],
+    runtime_missing: list[str],
+) -> Path | None:
+    value = runtime_config.get("envFile", _ENV_FILE_PATH.as_posix())
+    if _is_missing_value(value):
+        runtime_missing.append("envFile")
+        return None
+    requested = Path(str(value))
+    resolved = requested.resolve() if requested.is_absolute() else (root / requested).resolve()
+    if not resolved.is_relative_to(root):
+        runtime_missing.append("envFile")
+        return None
+    return resolved
 
 
 def _require_env_value(
@@ -393,10 +485,18 @@ def _result(
     )
 
 
-def _default_files(runtime_config: str | Path = _RUNTIME_CONFIG_PATH) -> dict[str, str]:
+def _default_files(
+    runtime_config: str | Path = _RUNTIME_CONFIG_PATH,
+    runtime_config_document: dict[str, Any] | None = None,
+) -> dict[str, str]:
+    env_file: Any = _ENV_FILE_PATH.as_posix()
+    if runtime_config_document is not None:
+        configured_env_file = runtime_config_document.get("envFile", env_file)
+        if isinstance(configured_env_file, str) and configured_env_file:
+            env_file = configured_env_file
     return {
         "runtimeConfig": Path(runtime_config).as_posix(),
-        "envFile": _ENV_FILE_PATH.as_posix(),
+        "envFile": Path(env_file).as_posix(),
         "runtimeExample": _RUNTIME_EXAMPLE_PATH.as_posix(),
         "envExample": _ENV_EXAMPLE_PATH.as_posix(),
     }

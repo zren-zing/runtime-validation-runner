@@ -8,6 +8,7 @@ import re
 import sys
 import uuid
 from copy import deepcopy
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -182,6 +183,19 @@ class RunnerError(ValueError):
         self.status = status
 
 
+def _restore_new_environment_keys(function):
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        original_keys = set(os.environ)
+        try:
+            return function(*args, **kwargs)
+        finally:
+            for key in set(os.environ).difference(original_keys):
+                os.environ.pop(key, None)
+
+    return wrapped
+
+
 def observe(
     *,
     automation_root: str | Path,
@@ -216,6 +230,7 @@ def observe(
     return {"runId": bundle.run_id, "summaryPath": str(bundle.summary_path)}
 
 
+@_restore_new_environment_keys
 def act(
     *,
     automation_root: str | Path,
@@ -254,6 +269,18 @@ def act(
     locator_set = load_locators(automation_root, locators)
     locator = _locator_for_target(locator_set.raw, target)
     condition = _load_postcondition(automation_root, locator_set.raw, postcondition)
+    _resolve_path_under_root(automation_root, output_dir, must_exist=False)
+    if fixture is None:
+        require_live_run_config(
+            automation_root=automation_root,
+            runtime_config={},
+            runtime_config_path=runtime_config or "config/runtime.yaml",
+            scenario={},
+            bridge_url=bridge_url,
+            token_env=token_env,
+            bridge_session_id=bridge_session_id,
+            window_binding=window_binding,
+        )
     backend, proof_mode = _create_backend(
         automation_root=automation_root,
         fixture=fixture,
@@ -365,6 +392,7 @@ def explore(
     return {"runId": bundle.run_id, "tracePath": str(bundle.trace_path)}
 
 
+@_restore_new_environment_keys
 def run(
     *,
     automation_root: str | Path,
@@ -406,6 +434,9 @@ def run(
             bridge_session_id=bridge_session_id,
             window_binding=window_binding,
         )
+        _preflight_configured_log_sources(automation_root, runtime_doc.raw)
+
+    _resolve_path_under_root(automation_root, output_dir, must_exist=False)
 
     backend, backend_proof_mode = _create_backend(
         automation_root=automation_root,
@@ -872,6 +903,38 @@ def _collect_configured_log_tail(
                 }
             )
     return {"tailLines": tail_lines, "sources": sources}
+
+
+def _preflight_configured_log_sources(
+    automation_root: str | Path,
+    runtime_config: dict[str, Any],
+) -> None:
+    logs_config = _runtime_logs_config(runtime_config)
+    sources = _sequence(logs_config.get("sources"))
+    if not sources:
+        return
+    log_root = _runtime_log_root(automation_root, logs_config)
+    for index, source in enumerate(sources):
+        if not isinstance(source, dict):
+            continue
+        name = str(source.get("name") or f"source-{index}")
+        paths: list[Path] = []
+        if isinstance(source.get("path"), str):
+            paths = [_resolve_log_path(log_root, source["path"], must_exist=True)]
+        elif isinstance(source.get("pathEnv"), str):
+            path_value = _runtime_env_value(source["pathEnv"], f"log source {name} pathEnv")
+            paths = [_resolve_log_path(log_root, path_value, must_exist=True)]
+        elif isinstance(source.get("glob"), str):
+            paths = _resolve_log_glob(log_root, source["glob"])
+        elif isinstance(source.get("globEnv"), str):
+            glob_value = _runtime_env_value(source["globEnv"], f"log source {name} globEnv")
+            paths = _resolve_log_glob(log_root, glob_value)
+        for path in paths:
+            try:
+                with path.open("rb") as stream:
+                    stream.read(1)
+            except OSError as error:
+                raise RunnerError(f"Could not read configured log source: {path.name}") from error
 
 
 def _runtime_log_root(automation_root: str | Path, logs_config: dict[str, Any]) -> Path:

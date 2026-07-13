@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from copy import deepcopy
 from pathlib import Path
 
@@ -1042,6 +1043,7 @@ evidence:
     trace_text = (latest_run(output_dir) / "trace.json").read_text(encoding="utf-8")
     assert "env-file-password" not in trace_text
     assert "LOGIN_PASSWORD" in trace_text
+    assert "RVR_TEST_LOGIN_PASSWORD" not in os.environ
 
 
 def test_run_rejects_live_proof_mode_before_creating_output(tmp_path: Path) -> None:

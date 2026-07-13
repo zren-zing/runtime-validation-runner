@@ -325,6 +325,12 @@ def handle_config(args: argparse.Namespace) -> int:
 
     if not args.automation_root:
         return _print_command_error(args, "Missing required option(s): --automation-root", status=2)
+    if args.initialize and args.runtime_config != "config/runtime.yaml":
+        return _print_command_error(
+            args,
+            "--runtime-config cannot be combined with --init",
+            status=2,
+        )
     try:
         result = (
             materialize_runtime_config(args.automation_root)
