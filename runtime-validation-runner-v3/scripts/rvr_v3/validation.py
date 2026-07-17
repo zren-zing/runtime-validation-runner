@@ -483,11 +483,16 @@ def _validate_step_postcondition(
     locator_map: dict[str, dict[str, Any]],
     errors: list[str],
 ) -> None:
+    is_wait_step = step.get("action") == "wait"
+    if is_wait_step and ("property" in step or "equals" in step):
+        _validate_condition_mapping(step, "wait condition", locator_map, errors)
     postcondition = step.get("postcondition")
     if isinstance(postcondition, dict):
         _validate_condition_mapping(postcondition, "postcondition", locator_map, errors)
     elif postcondition is not None:
         errors.append(f"Step {index} postcondition must be a mapping")
+    elif is_wait_step and "property" not in step and "equals" not in step:
+        errors.append(f"Step {index} wait requires property/equals or postcondition")
 
 
 def _validate_condition_mapping(

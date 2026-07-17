@@ -308,6 +308,38 @@ def test_fixture_click_changes_declared_state() -> None:
     ]
 
 
+def test_fixture_click_applies_declared_cross_target_effect() -> None:
+    payload = fixture_payload()
+    payload["targets"][1]["onClick"] = {
+        "effects": [
+            {
+                "target": {"testId": "login.pin", "role": "input", "page": "login"},
+                "set": {"visible": False},
+            }
+        ]
+    }
+    bridge = FixtureBridge(payload)
+
+    bridge.click({"testId": "login.submit", "page": "login"})
+
+    assert bridge.property_for_assertion({"testId": "login.pin", "page": "login"}, "visible") is False
+
+
+def test_fixture_effect_target_is_validated_before_actions() -> None:
+    payload = fixture_payload()
+    payload["targets"][1]["onClick"] = {
+        "state": {"mode": "submitted"},
+        "effects": [
+            {
+                "target": {"testId": "missing.target", "page": "login"},
+                "set": {"visible": False},
+            }
+        ],
+    }
+    with pytest.raises(JsonRpcError):
+        FixtureBridge(payload)
+
+
 def test_fixture_right_click_changes_declared_state() -> None:
     payload = fixture_payload()
     payload["targets"][1]["onRightClick"] = {"state": {"mode": "context-menu"}}

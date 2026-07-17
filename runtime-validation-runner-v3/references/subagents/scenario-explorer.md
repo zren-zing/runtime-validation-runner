@@ -39,6 +39,8 @@ expected answers.
 The SubAgent may:
 
 - Propose exactly one next action from the runner allowlist.
+- Propose `wait` when the next child control must become visible or enabled
+  after a parent surface has appeared; its postcondition is the wait condition.
 - Propose a bridge target by logical locator key.
 - For `type`, provide either a non-secret string `value` or
   `value.secretRef`; sensitive targets must use `secretRef`.

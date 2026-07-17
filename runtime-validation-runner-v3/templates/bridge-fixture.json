@@ -28,6 +28,27 @@
         "enabled": true,
         "visible": true,
         "bounds": {"x": 100, "y": 120, "width": 300, "height": 32}
+      },
+      {
+        "testId": "login.submit",
+        "objectName": "login.submit",
+        "role": "button",
+        "label": "Sign in",
+        "enabled": true,
+        "visible": true,
+        "bounds": {"x": 100, "y": 180, "width": 120, "height": 32},
+        "onClick": {
+          "effects": [
+            {
+              "target": {
+                "testId": "login.username",
+                "role": "input",
+                "page": "page.login"
+              },
+              "set": {"enabled": false}
+            }
+          ]
+        }
       }
     ]
   }

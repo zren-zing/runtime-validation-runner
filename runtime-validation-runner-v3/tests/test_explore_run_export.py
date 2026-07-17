@@ -282,10 +282,10 @@ def run_scenario(
     output_dir: Path,
     *,
     proof_mode: str = "fixture",
+    allow_generated_fixture: bool = False,
 ) -> int:
     try:
-        return main(
-            [
+        args = [
                 "run",
                 "--automation-root",
                 str(root),
@@ -302,7 +302,9 @@ def run_scenario(
                 "--proof-mode",
                 proof_mode,
             ]
-        )
+        if allow_generated_fixture:
+            args.append("--allow-generated-fixture")
+        return main(args)
     except SystemExit as error:
         return int(error.code) if isinstance(error.code, int) else 1
 
@@ -492,6 +494,27 @@ def test_run_requires_reviewed_scenario(tmp_path: Path) -> None:
     assert not output_dir.exists()
 
 
+def test_run_allows_generated_scenario_for_fixture_trace_only(tmp_path: Path) -> None:
+    root, scenario, locators, runtime, fixture, output_dir = arrange_root(
+        tmp_path,
+        scenario=scenario_payload(review=generated_review()),
+    )
+
+    assert run_scenario(
+        root,
+        scenario,
+        locators,
+        runtime,
+        fixture,
+        output_dir,
+        allow_generated_fixture=True,
+    ) == 0
+
+    result = read_json(latest_run(output_dir) / "result.json")
+    assert result["proofMode"] == "fixture"
+    assert result["releaseReady"] is False
+
+
 def test_run_executes_reviewed_scenario_steps(tmp_path: Path) -> None:
     root, scenario, locators, runtime, fixture, output_dir = arrange_root(tmp_path)
 
@@ -514,6 +537,95 @@ def test_run_executes_reviewed_scenario_steps(tmp_path: Path) -> None:
         "property": "visible",
         "equals": True,
     }
+
+
+def test_run_executes_explicit_wait_step_for_the_next_action_target(tmp_path: Path) -> None:
+    fixture = fixture_payload()
+    elements = fixture["tree"]["elements"]  # type: ignore[index]
+    elements[1] = {
+        **elements[1],
+        "onClick": {
+            "effects": [
+                {
+                    "target": {"testId": "profile.country", "role": "combobox", "page": "page.login"},
+                    "set": {"enabled": True},
+                }
+            ]
+        },
+    }  # type: ignore[index]
+    elements[2] = {**elements[2], "enabled": False}  # type: ignore[index]
+    scenario = scenario_payload(
+        steps=[
+            {
+                "action": "click",
+                "target": "login.submit",
+                "postcondition": {
+                    "target": "login.submit",
+                    "property": "visible",
+                    "equals": True,
+                },
+            },
+            {
+                "action": "wait",
+                "target": "profile.country",
+                "property": "enabled",
+                "equals": True,
+            },
+        ]
+    )
+    root, scenario_path, locators, runtime, fixture_path, output_dir = arrange_root(
+        tmp_path,
+        scenario=scenario,
+        fixture=fixture,
+    )
+
+    assert run_scenario(root, scenario_path, locators, runtime, fixture_path, output_dir) == 0
+
+    trace = read_json(latest_run(output_dir) / "trace.json")
+    assert trace["entries"][-1] == {
+        "action": "wait",
+        "condition": {
+            "target": {"testId": "profile.country", "page": "page.login", "role": "combobox"},
+            "property": "enabled",
+            "equals": True,
+        },
+    }
+
+
+def test_run_uses_fixture_backend_for_cross_target_postcondition(tmp_path: Path) -> None:
+    fixture = fixture_payload()
+    elements = fixture["tree"]["elements"]  # type: ignore[index]
+    elements[1] = {
+        **elements[1],
+        "onClick": {
+            "effects": [
+                {
+                    "target": {"testId": "login.username", "role": "input", "page": "page.login"},
+                    "set": {"visible": False},
+                }
+            ]
+        },
+    }  # type: ignore[index]
+    scenario = scenario_payload(
+        steps=[
+            {
+                "action": "click",
+                "target": "login.submit",
+                "postcondition": {
+                    "target": "login.username",
+                    "property": "visible",
+                    "equals": False,
+                },
+            }
+        ]
+    )
+    root, scenario_path, locators, runtime, fixture_path, output_dir = arrange_root(
+        tmp_path,
+        scenario=scenario,
+        fixture=fixture,
+    )
+
+    assert run_scenario(root, scenario_path, locators, runtime, fixture_path, output_dir) == 0
 
 
 def test_run_fails_when_step_postcondition_not_observed(tmp_path: Path) -> None:

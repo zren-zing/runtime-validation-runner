@@ -766,3 +766,37 @@ def test_act_writes_passed_trace_when_postcondition_passes(tmp_path: Path) -> No
     ]
     assert summary["status"] == "passed"
     assert summary["sanitizedArtifacts"] == ["sanitized/state.json"]
+
+
+def test_act_waits_for_postcondition_without_pre_finding_action_target(tmp_path: Path) -> None:
+    root, fixture, locators, _postcondition = arrange_root(tmp_path)
+    output_dir = root / "build" / "rvr-v3"
+    wait_condition = write_json(
+        root / "wait-condition.json",
+        {"target": "login.username", "property": "visible", "equals": True},
+    )
+
+    assert (
+        run_act(
+            root,
+            locators,
+            fixture,
+            output_dir,
+            target="login.submit",
+            action="wait",
+            postcondition=wait_condition,
+        )
+        == 0
+    )
+
+    trace = read_json(latest_run(output_dir) / "trace.json")
+    assert trace["entries"] == [
+        {
+            "action": "wait",
+            "condition": {
+                "target": {"testId": "login.username", "page": "page.login"},
+                "property": "visible",
+                "equals": True,
+            },
+        }
+    ]

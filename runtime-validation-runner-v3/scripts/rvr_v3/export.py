@@ -96,7 +96,17 @@ def _scenario_steps(trace: dict[str, Any]) -> list[dict[str, Any]]:
         if not isinstance(entry, dict):
             continue
         action = entry.get("action")
-        if not isinstance(action, str) or action in {"observe", "wait"}:
+        if not isinstance(action, str) or action == "observe":
+            continue
+        if action == "wait":
+            if entry.get("explicit") is True:
+                steps.append(
+                    {
+                        key: deepcopy(entry[key])
+                        for key in ("action", "target", "property", "equals", "reason")
+                        if key in entry
+                    }
+                )
             continue
         if action not in _AUTHORING_ACTIONS:
             raise ExportError(f"Trace contains non-authoring action: {action}", status=2)

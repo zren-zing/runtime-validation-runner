@@ -88,6 +88,10 @@ locators:
 ## Rules
 
 - Scenario steps use logical targets, not raw object paths or coordinates.
+- Use an explicit `wait` step when the next action depends on a child control
+  becoming actionable after a parent surface is shown. The wait target must be
+  the child control and must assert an allowlisted property such as `visible`
+  or `enabled`; do not use fixed sleeps.
 - Bridge locators must include page scope.
 - Mutating steps require reviewed locators.
 - MVP scenarios are limited to low-risk and recoverable workflows.
@@ -109,6 +113,9 @@ locators:
 - When review uses fixture proof, the scenario may run in fixture CI only. A
   matching live Qt success trace is required before the scenario can count as
   release-ready or live-accepted.
+- Fixture transition effects are fixture-private implementation data. Scenarios
+  continue to use logical targets and must not embed fixture locators or
+  transition details.
 
 ## Agent Trace
 

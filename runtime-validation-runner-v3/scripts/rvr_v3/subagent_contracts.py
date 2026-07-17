@@ -7,7 +7,7 @@ from typing import Any
 API_VERSION = "runtime-validation-runner-v3/v1"
 SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 EXTENSION_FIELDS = {"metadata"}
-SUPPORTED_SCENARIO_ACTIONS = {"click", "focus", "select", "toggle", "type"}
+SUPPORTED_SCENARIO_ACTIONS = {"click", "focus", "select", "toggle", "type", "wait"}
 VALUE_ACTIONS = {"select", "type"}
 _SENSITIVE_TARGET_PARTS = ("password", "pin", "secret", "token")
 

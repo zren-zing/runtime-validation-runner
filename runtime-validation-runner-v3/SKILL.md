@@ -44,6 +44,10 @@ JSON through the runner contract layer before acting on it.
   validation through observe -> understand -> act -> feedback loops, and handle
   prompts, loading states, recoverable errors, lock screens, and similar
   intermediate states as explicit branches.
+- When an action reveals a parent surface and the next action targets one of
+  its children, keep the parent postcondition and add an explicit scenario
+  `wait` step for the child control's `visible` and, when relevant, `enabled`
+  state. Do not use fixed sleeps or infer child readiness from parent visibility.
 - For live UI actions, do not use OS-level physical input or desktop-wide
   injection. Bridge actions may use in-process, bound-window Qt events only
   when a safer semantic action does not trigger the real application behavior,

@@ -225,6 +225,7 @@ def add_run_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--fixture")
     add_live_bridge_options(parser)
     parser.add_argument("--proof-mode", choices=("fixture", "live"), default="fixture")
+    parser.add_argument("--allow-generated-fixture", action="store_true")
     add_json_option(parser)
 
 
@@ -630,6 +631,7 @@ def handle_run(args: argparse.Namespace) -> int:
             window_binding=args.window_binding,
             output_dir=args.output_dir,
             proof_mode=args.proof_mode,
+            allow_generated_fixture=args.allow_generated_fixture,
         )
     except Exception as error:
         return print_runner_error(error, as_json=args.as_json, command="run")

@@ -28,7 +28,8 @@ from rvr_v3.validation import ValidationError, _canonical_digest, _scenario_hash
 
 VALUE_ACTIONS = {"select", "type"}
 MUTATING_ACTIONS = {"click", "doubleClick", "drag", "rightClick", "select", "toggle", "type"}
-SUPPORTED_ACTIONS = {*MUTATING_ACTIONS, "focus"}
+SUPPORTED_ACTIONS = {*MUTATING_ACTIONS, "focus", "wait"}
+SCENARIO_ACTIONS = {*SUPPORTED_ACTIONS, "wait"}
 _SENSITIVE_KEY_PARTS = ("password", "pin", "secret", "token", "api_key", "apikey")
 _SENSITIVE_VALUE_CONTEXT_FIELDS = {"actual", "expected", "value", "text", "input"}
 _BRIDGE_POLICY_KEYS = {"review", "sensitive"}
@@ -257,7 +258,7 @@ def act(
             f"Unsupported action: {action}",
             {"action": action},
         )
-    if action in MUTATING_ACTIONS and not postcondition:
+    if (action in MUTATING_ACTIONS or action == "wait") and not postcondition:
         raise RunnerError("Mutating actions require --postcondition", status=2)
     resolved_value = _resolve_value_action_input(
         automation_root=automation_root,
@@ -291,18 +292,23 @@ def act(
         window_binding=window_binding,
     )
 
-    backend.find(locator)
-    _dispatch(
-        backend,
-        action,
-        locator,
-        delta_x=delta_x,
-        delta_y=delta_y,
-        value=resolved_value["value"],
-        secret=resolved_value["secret"],
-        secret_ref=resolved_value["secret_ref"],
-    )
-    if condition is not None:
+    if action == "wait":
+        if condition is None:
+            raise RunnerError("Wait action requires --postcondition", status=2)
+        backend.wait(condition)
+    else:
+        backend.find(locator)
+        _dispatch(
+            backend,
+            action,
+            locator,
+            delta_x=delta_x,
+            delta_y=delta_y,
+            value=resolved_value["value"],
+            secret=resolved_value["secret"],
+            secret_ref=resolved_value["secret_ref"],
+        )
+    if condition is not None and action != "wait":
         if isinstance(backend, BridgeBackend):
             _verify_postcondition(backend, {}, condition, backend.actions)
         else:
@@ -349,7 +355,7 @@ def explore(
     fixture_doc = _load_fixture_document(automation_root, fixture)
     normalized_fixture = _normalize_fixture(fixture_doc)
     backend = FixtureBridge(normalized_fixture)
-    observed = _observed_fixture(normalized_fixture)
+    observed = _fixture_observation(backend)
     entries: list[dict[str, Any]] = []
     entries.append(_observe_entry(backend, observed))
 
@@ -359,7 +365,7 @@ def explore(
     before = len(backend.actions)
     backend.find(locator)
     _dispatch(backend, str(step["action"]), locator)
-    _apply_observed_transition(observed, locator, str(step["action"]))
+    _refresh_fixture_observation(observed, backend)
     _append_action_entries(entries, backend.actions[before:], step)
     entries.append(_observe_entry(backend, observed))
 
@@ -407,6 +413,7 @@ def run(
     window_binding: str | None = None,
     output_dir: str | Path,
     proof_mode: str = "fixture",
+    allow_generated_fixture: bool = False,
 ) -> dict[str, Any]:
     if proof_mode not in {"fixture", "live"}:
         raise RunnerError(f"Unsupported proof mode: {proof_mode}", status=2)
@@ -421,7 +428,9 @@ def run(
     bridge_session_id = bridge_session_id or runtime_bridge.get("bridge_session_id")
     window_binding = window_binding or runtime_bridge.get("window_binding")
     validate_documents(scenario_doc, locator_set, runtime_doc)
-    if _review_state(scenario_doc.metadata) != "reviewed":
+    if allow_generated_fixture and (proof_mode != "fixture" or fixture is None):
+        raise RunnerError("--allow-generated-fixture requires a fixture backend", status=2)
+    if _review_state(scenario_doc.metadata) != "reviewed" and not allow_generated_fixture:
         raise RunnerError("Regression run requires reviewed scenario", status=2)
     if proof_mode == "live":
         _reject_live_cleanup_without_bridge_action(scenario_doc.raw)
@@ -449,7 +458,7 @@ def run(
     )
     if backend_proof_mode != proof_mode:
         raise RunnerError(f"--proof-mode {proof_mode} does not match selected {backend_proof_mode} backend", status=2)
-    observed = _load_observed_fixture(automation_root, fixture) if backend_proof_mode == "fixture" else {}
+    observed = _fixture_observation(backend) if backend_proof_mode == "fixture" else {}
     entries: list[dict[str, Any]] = []
     live_feedbacks: list[tuple[Path, dict[str, Any]]] = []
     for step_index, step in enumerate(_sequence(scenario_doc.raw.get("steps"))):
@@ -722,7 +731,7 @@ def _validate_executable_step(step: dict[str, Any]) -> None:
     target = step.get("target")
     if not isinstance(action, str) or not isinstance(target, str):
         raise RunnerError("Step requires action and target", status=2)
-    if action not in SUPPORTED_ACTIONS:
+    if action not in SCENARIO_ACTIONS:
         raise JsonRpcError(ERROR_INVALID_REQUEST, f"Unsupported action: {action}", {"action": action})
     if action in MUTATING_ACTIONS and not isinstance(step.get("postcondition"), dict):
         raise RunnerError("Mutating actions require postcondition", status=2)
@@ -746,20 +755,25 @@ def _execute_scenario_step(
     locator = _locator_for_target(locators, str(step["target"]))
     resolved_value = _resolve_step_value(step, runtime_config or {})
     before = len(backend.actions)
-    backend.find(locator)
-    _dispatch(
-        backend,
-        str(step["action"]),
-        locator,
-        value=resolved_value["value"],
-        secret=resolved_value["secret"],
-        secret_ref=resolved_value["secret_ref"],
-    )
-    _apply_observed_transition(observed, locator, str(step["action"]), value=resolved_value["value"])
+    action = str(step["action"])
+    if action == "wait":
+        backend.wait(_wait_condition_from_step(step, locators))
+    else:
+        backend.find(locator)
+        _dispatch(
+            backend,
+            action,
+            locator,
+            value=resolved_value["value"],
+            secret=resolved_value["secret"],
+            secret_ref=resolved_value["secret_ref"],
+        )
+    if isinstance(backend, FixtureBridge):
+        _refresh_fixture_observation(observed, backend)
     action_entry_index = len(entries)
     new_actions = backend.actions[before:]
     _append_action_entries(entries, new_actions, step)
-    postcondition = _postcondition_from_step(step, locators)
+    postcondition = None if action == "wait" else _postcondition_from_step(step, locators)
     if postcondition is not None:
         _verify_postcondition(backend, observed, postcondition, entries)
     if (
@@ -1097,7 +1111,10 @@ def _execute_cleanup_step(
         entry["notFoundOk"] = True
 
     locator = _locator_for_target(locators, target)
-    delete_result = _apply_cleanup_delete(observed, locator, _mapping(match))
+    if not isinstance(backend, FixtureBridge):
+        raise RunnerError("cleanup delete_if_exists requires fixture backend", status=2)
+    delete_result = backend.delete_if_exists(locator, _mapping(match))
+    _refresh_fixture_observation(observed, backend)
     if delete_result == "deleted":
         entries.append(entry)
         assertion = _cleanup_assertion_from_step(step, locators)
@@ -1147,6 +1164,15 @@ def _postcondition_from_step(
     }
 
 
+def _wait_condition_from_step(step: dict[str, Any], locators: dict[str, Any]) -> dict[str, Any]:
+    if "property" in step or "equals" in step:
+        return _condition_from_mapping(step, locators)
+    postcondition = step.get("postcondition")
+    if isinstance(postcondition, dict):
+        return _condition_from_mapping(postcondition, locators)
+    raise RunnerError("Wait step requires property/equals or postcondition", status=2)
+
+
 def _verify_postcondition(
     backend: Any,
     observed: dict[str, Any],
@@ -1172,7 +1198,7 @@ def _verify_postcondition(
         if actual != condition.get("equals"):
             raise RunnerError("Postcondition not satisfied", status=1)
     else:
-        actual = _observed_property(backend, observed, target, property_name)
+        actual = backend.property_for_assertion(target, property_name)
         if actual != condition.get("equals"):
             raise RunnerError("Postcondition not satisfied", status=1)
         entries.append({"action": "wait", "condition": wait_condition})
@@ -1267,10 +1293,27 @@ def _reject_live_cleanup_without_bridge_action(scenario: dict[str, Any]) -> None
             )
 
 
-def _load_observed_fixture(automation_root: str | Path, fixture: str | Path | None) -> dict[str, Any]:
-    if fixture is None:
-        return {}
-    return _observed_fixture(_normalize_fixture(_load_fixture_document(automation_root, fixture)))
+def _fixture_observation(backend: FixtureBridge) -> dict[str, Any]:
+    observed: dict[str, Any] = {}
+    _refresh_fixture_observation(observed, backend)
+    return observed
+
+
+def _refresh_fixture_observation(observed: dict[str, Any], backend: FixtureBridge) -> None:
+    state = backend.state()
+    tree = backend.tree()
+    current_page = state.get("currentPage") or state.get("page") or tree.get("page")
+    observed.clear()
+    observed.update(
+        {
+            "currentPage": current_page if isinstance(current_page, str) else "",
+            "targets": [
+                deepcopy(target)
+                for target in _sequence(tree.get("elements"))
+                if isinstance(target, dict)
+            ],
+        }
+    )
 
 
 def _create_backend(
@@ -1305,66 +1348,6 @@ def _create_backend(
 
 def _load_fixture_document(automation_root: str | Path, fixture: str | Path) -> dict[str, Any]:
     return _load_json_under_root(automation_root, fixture)
-
-
-def _observed_fixture(fixture: dict[str, Any]) -> dict[str, Any]:
-    targets = [
-        deepcopy(target)
-        for target in _sequence(fixture.get("targets"))
-        if isinstance(target, dict)
-    ]
-    state = _mapping(fixture.get("state"))
-    page = fixture.get("page")
-    current_page = state.get("currentPage") or state.get("page") or page
-    return {"currentPage": current_page if isinstance(current_page, str) else "", "targets": targets}
-
-
-def _apply_observed_transition(
-    observed: dict[str, Any],
-    locator: dict[str, Any],
-    action: str,
-    *,
-    value: str | None = None,
-) -> None:
-    target = _observed_target(observed, locator)
-    if target is None:
-        return
-    if action in VALUE_ACTIONS and value is not None:
-        target["value"] = value
-    transition = _mapping(target.get(_transition_key(action)))
-    state = _mapping(transition.get("state"))
-    current_page = state.get("currentPage") or state.get("page")
-    if isinstance(current_page, str):
-        observed["currentPage"] = current_page
-    properties = _mapping(transition.get("properties"))
-    if properties:
-        target.update(deepcopy(properties))
-
-
-def _apply_cleanup_delete(
-    observed: dict[str, Any],
-    locator: dict[str, Any],
-    match: dict[str, Any],
-) -> str:
-    target = _observed_target(observed, locator)
-    if target is None:
-        return "not_found"
-    if not _target_matches_cleanup_match(target, match):
-        return "mismatched"
-
-    transition = _mapping(target.get("onDelete"))
-    state = _mapping(transition.get("state"))
-    current_page = state.get("currentPage") or state.get("page")
-    if isinstance(current_page, str):
-        observed["currentPage"] = current_page
-    properties = _mapping(transition.get("properties"))
-    if properties:
-        target.update(deepcopy(properties))
-    elif transition.get("remove") is True or transition.get("removed") is True:
-        target["visible"] = False
-    else:
-        target["visible"] = False
-    return "deleted"
 
 
 def _observed_property(
@@ -1432,20 +1415,6 @@ def _target_matches_locator(target: dict[str, Any], locator: dict[str, Any]) -> 
         if target.get(key) != value:
             return False
     return True
-
-
-def _target_matches_cleanup_match(target: dict[str, Any], match: dict[str, Any]) -> bool:
-    return all(target.get(key) == value for key, value in match.items())
-
-
-def _transition_key(action: str) -> str:
-    return {
-        "click": "onClick",
-        "doubleClick": "onDoubleClick",
-        "focus": "onFocus",
-        "rightClick": "onRightClick",
-        "toggle": "onToggle",
-    }.get(action, "")
 
 
 def _observed_state(observed: dict[str, Any]) -> dict[str, Any]:

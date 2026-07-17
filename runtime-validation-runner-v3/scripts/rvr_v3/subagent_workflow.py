@@ -290,7 +290,7 @@ def _execute_action(
             fixture=fixture,
             output_dir=gate_dir.relative_to(Path(automation_root).resolve()),
             postcondition=postcondition_path.relative_to(Path(automation_root).resolve())
-            if action in runner.MUTATING_ACTIONS
+            if action in runner.MUTATING_ACTIONS or action == "wait"
             else None,
             value=_action_value(options),
             secret_ref=secret_ref,
@@ -310,7 +310,18 @@ def _execute_action(
     finally:
         _remove_gate_dir(gate_dir)
 
-    for entry in action_entries:
+    if action == "wait":
+        wait_entry: dict[str, Any] = {
+            "action": "wait",
+            "target": target,
+            "property": postcondition["property"],
+            "equals": postcondition["equals"],
+            "explicit": True,
+        }
+        if isinstance(options.get("reason"), str):
+            wait_entry["reason"] = options["reason"]
+        entries.append(wait_entry)
+    for entry in action_entries if action != "wait" else []:
         copied = deepcopy(entry)
         if isinstance(options.get("reason"), str):
             copied["reason"] = options["reason"]

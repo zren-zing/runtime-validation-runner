@@ -143,6 +143,13 @@ Required fields:
 `currentPage` should be stable and should not depend on translated UI text.
 `activeWindow` may be returned as a compatibility alias for `windowBinding`.
 
+## Fixture Model
+
+Fixture-only state transitions are specified in
+[`fixture-contract.md`](fixture-contract.md). They are deterministic CI model
+data and do not add commands, properties, mutations, or authority to the live
+Qt bridge.
+
 ## Tree
 
 `tree` returns a reduced semantic object tree. It should not dump unrestricted

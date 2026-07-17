@@ -117,6 +117,25 @@ def test_scenario_explorer_next_action_translates_to_act_plan() -> None:
     }
 
 
+def test_scenario_explorer_wait_translates_to_act_plan() -> None:
+    payload = {
+        "status": "next-action",
+        "action": "wait",
+        "target": "profile.country",
+        "reason": "Wait until the next control is enabled.",
+        "postcondition": {
+            "target": "profile.country",
+            "property": "enabled",
+            "equals": True,
+        },
+    }
+
+    plan = command_plan_from_subagent_output("scenario-explorer", payload)
+
+    assert plan["requiredOptions"]["action"] == "wait"
+    assert plan["requiredOptions"]["postcondition"] == payload["postcondition"]
+
+
 def test_scenario_explorer_type_action_translates_value_to_act_plan() -> None:
     payload = {
         "status": "next-action",

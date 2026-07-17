@@ -282,6 +282,9 @@ Responsibilities:
 - Load scenario, locators, and runtime config.
 - Validate before execution.
 - Execute step-by-step through the bridge.
+- Support declarative `wait` steps that poll a scenario target and allowlisted
+  property before the next action. A wait step does not pre-resolve the target,
+  so it can wait for a child control that appears after a preceding action.
 - Record result JSON, action trace, and evidence.
 - For live proof, record the bridge state/tree, action result, redacted log
   tail, and relevant API outcome for each mutating step when available.
@@ -432,3 +435,7 @@ Fixture mode is required for authoring and deterministic CI.
 Fixture-reviewed scenarios may run in fixture CI and produce non-release-ready
 proof. Release or live acceptance requires a successful live Qt run record for
 the same reviewed scenario and locator hashes.
+
+`run --allow-generated-fixture` is limited to fixture mode. It creates a
+non-release-ready trace for a generated scenario before `review`; it never
+permits a generated scenario to use the live bridge.
