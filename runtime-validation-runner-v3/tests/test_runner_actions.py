@@ -307,6 +307,7 @@ def test_observe_writes_sanitized_state(tmp_path: Path) -> None:
 
     run_dir = latest_run(output_dir)
     state = read_json(run_dir / "sanitized" / "state.json")
+    tree = read_json(run_dir / "sanitized" / "tree.json")
     summary = read_json(run_dir / "summary.json")
     assert state == {
         "appId": "fixture-app",
@@ -314,8 +315,9 @@ def test_observe_writes_sanitized_state(tmp_path: Path) -> None:
         "currentPage": "page.login",
         "token": "[REDACTED_SECRET]",
     }
+    assert tree["elements"]
     assert summary["status"] == "passed"
-    assert summary["sanitizedArtifacts"] == ["sanitized/state.json"]
+    assert summary["sanitizedArtifacts"] == ["sanitized/state.json", "sanitized/tree.json"]
 
 
 def test_observe_redacts_common_secret_key_variants(tmp_path: Path) -> None:

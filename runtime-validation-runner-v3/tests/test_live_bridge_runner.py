@@ -505,7 +505,10 @@ def test_observe_can_use_live_bridge_url_and_token_env(
     assert request["params"]["bridgeSessionId"] == "session-live"
     assert request["params"]["windowBinding"] == "window-live"
     state = read_json(latest_run(output_dir) / "sanitized" / "state.json")
+    tree = read_json(latest_run(output_dir) / "sanitized" / "tree.json")
     assert state["accessToken"] == "[REDACTED_SECRET]"
+    assert tree["bridgeSessionId"] == "session-live"
+    assert [request["method"] for request in server.requests] == ["rvr.state", "rvr.tree"]
 
 
 def test_act_can_use_live_bridge_url_and_token_env(

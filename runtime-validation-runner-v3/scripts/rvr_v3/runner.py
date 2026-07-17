@@ -215,17 +215,18 @@ def observe(
         window_binding=window_binding,
     )
     state = backend.state()
+    tree = backend.tree()
     bundle = _create_bundle(automation_root, output_dir)
     state_path = bundle.write_sanitized_artifact("state.json", _sanitize(state))
-    digest = _sha256_file(state_path)
+    tree_path = bundle.write_sanitized_artifact("tree.json", _sanitize(tree))
 
     bundle.write_summary(
         scenario_id="observe",
         status="passed",
         proof_mode=proof_mode,
-        sanitized_artifacts=[state_path],
+        sanitized_artifacts=[state_path, tree_path],
         restricted_artifacts=[],
-        artifact_hashes={state_path: digest},
+        artifact_hashes={state_path: _sha256_file(state_path), tree_path: _sha256_file(tree_path)},
     )
     return {"runId": bundle.run_id, "summaryPath": str(bundle.summary_path)}
 
