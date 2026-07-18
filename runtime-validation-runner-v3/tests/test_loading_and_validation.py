@@ -667,8 +667,97 @@ cleanup:
     assert result.ok is True
 
 
-@pytest.mark.parametrize("owned_match", ("owned-${testData.externalName}", "owned-"))
-def test_cleanup_delete_rejects_composite_or_bare_ownership_prefix(tmp_path: Path, owned_match: str) -> None:
+def test_cleanup_delete_accepts_declared_generated_match(tmp_path: Path) -> None:
+    scenario, locators, runtime_config = validation_docs(
+        tmp_path,
+        scenario_extra="""
+testData:
+  ownership:
+    prefix: owned-
+  generated:
+    recordName:
+      stem: record
+""",
+        cleanup="""
+cleanup:
+  - action: delete_if_exists
+    target: login.pin
+    match:
+      name: ${testData.recordName}
+    notFoundOk: true
+    postCleanupAssertion:
+      target: login.pin
+      property: visible
+      equals: false
+""",
+    )
+
+    result = validate_documents(scenario, locators, runtime_config)
+
+    assert result.ok is True
+
+
+def test_generated_value_reference_requires_declared_key(tmp_path: Path) -> None:
+    scenario, locators, runtime_config = validation_docs(
+        tmp_path,
+        scenario_extra="""
+testData:
+  ownership:
+    prefix: owned-
+  generated:
+    recordName:
+      stem: record
+finalStateAssertions:
+  - target: login.pin
+    property: visible
+    equals: false
+""",
+        steps="""
+  - action: type
+    target: login.pin
+    value:
+      generatedRef: missing
+""",
+    )
+
+    with pytest.raises(ValidationError, match="Unknown generated test data reference: missing"):
+        validate_documents(scenario, locators, runtime_config)
+
+
+def test_generated_template_reference_requires_declared_key(tmp_path: Path) -> None:
+    scenario, locators, runtime_config = validation_docs(
+        tmp_path,
+        scenario_extra="""
+testData:
+  ownership:
+    prefix: owned-
+  generated:
+    recordName:
+      stem: record
+finalStateAssertions:
+  - target: login.pin
+    property: visible
+    equals: false
+""",
+    )
+    locators.raw["locators"]["login.pin"]["bridge"]["testId"] = "${testData.missing}"
+
+    with pytest.raises(ValidationError, match="Unknown generated test data reference: missing"):
+        validate_documents(scenario, locators, runtime_config)
+
+
+@pytest.mark.parametrize(
+    ("owned_match", "expected_error"),
+    (
+        ("owned-${testData.externalName}", "cleanup delete_if_exists requires scenario-owned match value"),
+        ("owned-", "cleanup delete_if_exists requires scenario-owned match value"),
+    ),
+)
+def test_cleanup_delete_rejects_composite_or_bare_ownership_prefix(
+    tmp_path: Path,
+    owned_match: str,
+    expected_error: str,
+) -> None:
     scenario, locators, runtime_config = validation_docs(
         tmp_path,
         scenario_extra="""
@@ -687,7 +776,7 @@ cleanup:
 """,
     )
 
-    with pytest.raises(ValidationError, match="cleanup delete_if_exists requires scenario-owned match value"):
+    with pytest.raises(ValidationError, match=expected_error):
         validate_documents(scenario, locators, runtime_config)
 
 

@@ -23,6 +23,7 @@ from rvr_v3.runtime_config_preflight import (
     require_secret_ref,
 )
 from rvr_v3.trace import REDACTED_SECRET_MARKER, write_trace
+from rvr_v3.test_data import GeneratedDataError, create_generated_test_data, expand_test_data_templates
 from rvr_v3.validation import ValidationError, _canonical_digest, _scenario_hash_payload, validate_documents
 
 
@@ -428,6 +429,12 @@ def run(
     bridge_session_id = bridge_session_id or runtime_bridge.get("bridge_session_id")
     window_binding = window_binding or runtime_bridge.get("window_binding")
     validate_documents(scenario_doc, locator_set, runtime_doc)
+    try:
+        generated_test_data = create_generated_test_data(scenario_doc.raw, execution_id=uuid.uuid4().hex)
+        execution_scenario = expand_test_data_templates(scenario_doc.raw, generated_test_data)
+        execution_locators = expand_test_data_templates(locator_set.raw, generated_test_data)
+    except GeneratedDataError as error:
+        raise RunnerError(str(error), status=2) from error
     if allow_generated_fixture and (proof_mode != "fixture" or fixture is None):
         raise RunnerError("--allow-generated-fixture requires a fixture backend", status=2)
     if _review_state(scenario_doc.metadata) != "reviewed" and not allow_generated_fixture:
@@ -455,31 +462,33 @@ def run(
         token_env=token_env,
         bridge_session_id=bridge_session_id,
         window_binding=window_binding,
+        generated_test_data=generated_test_data,
     )
     if backend_proof_mode != proof_mode:
         raise RunnerError(f"--proof-mode {proof_mode} does not match selected {backend_proof_mode} backend", status=2)
     observed = _fixture_observation(backend) if backend_proof_mode == "fixture" else {}
     entries: list[dict[str, Any]] = []
     live_feedbacks: list[tuple[Path, dict[str, Any]]] = []
-    for step_index, step in enumerate(_sequence(scenario_doc.raw.get("steps"))):
+    for step_index, step in enumerate(_sequence(execution_scenario.get("steps"))):
         if not isinstance(step, dict):
             continue
         _execute_scenario_step(
             backend,
             observed,
-            locator_set.raw,
+            execution_locators,
             step,
             entries,
             runtime_doc.raw,
+            generated_test_data,
             automation_root=automation_root,
             step_index=step_index,
             live_feedbacks=live_feedbacks,
         )
-    for step in _sequence(scenario_doc.raw.get("cleanup")):
+    for step in _sequence(execution_scenario.get("cleanup")):
         if not isinstance(step, dict):
             continue
-        _execute_cleanup_step(backend, observed, locator_set.raw, step, entries)
-    _execute_final_assertions(backend, observed, locator_set.raw, scenario_doc.raw, entries)
+        _execute_cleanup_step(backend, observed, execution_locators, step, entries)
+    _execute_final_assertions(backend, observed, execution_locators, execution_scenario, entries)
 
     bundle = _create_bundle(automation_root, output_dir)
     feedback_paths: list[Path] = []
@@ -633,7 +642,9 @@ def _resolve_value_action_input(
     raise RunnerError(f"Action {action} requires --value or --secret-ref", status=2)
 
 
-def _resolve_step_value(step: dict[str, Any], runtime_config: dict[str, Any]) -> dict[str, Any]:
+def _resolve_step_value(
+    step: dict[str, Any], runtime_config: dict[str, Any], generated_test_data: dict[str, str]
+) -> dict[str, Any]:
     action = step.get("action")
     if action not in VALUE_ACTIONS:
         return {"value": None, "secret": False, "secret_ref": None}
@@ -645,6 +656,12 @@ def _resolve_step_value(step: dict[str, Any], runtime_config: dict[str, Any]) ->
             "secret": True,
             "secret_ref": secret_ref,
         }
+    if isinstance(value, dict) and isinstance(value.get("generatedRef"), str) and value["generatedRef"]:
+        generated_ref = str(value["generatedRef"])
+        generated_value = generated_test_data.get(generated_ref)
+        if generated_value is None:
+            raise RunnerError(f"Unknown generated test data reference: {generated_ref}", status=2)
+        return {"value": generated_value, "secret": False, "secret_ref": None}
     if isinstance(value, str):
         return {"value": value, "secret": False, "secret_ref": None}
     raise RunnerError(f"Action {action} requires string value or value.secretRef", status=2)
@@ -746,6 +763,7 @@ def _execute_scenario_step(
     step: dict[str, Any],
     entries: list[dict[str, Any]],
     runtime_config: dict[str, Any] | None = None,
+    generated_test_data: dict[str, str] | None = None,
     *,
     automation_root: str | Path | None = None,
     step_index: int = 0,
@@ -753,7 +771,7 @@ def _execute_scenario_step(
 ) -> None:
     _validate_executable_step(step)
     locator = _locator_for_target(locators, str(step["target"]))
-    resolved_value = _resolve_step_value(step, runtime_config or {})
+    resolved_value = _resolve_step_value(step, runtime_config or {}, generated_test_data or {})
     before = len(backend.actions)
     action = str(step["action"])
     if action == "wait":
@@ -1280,8 +1298,11 @@ def _load_postcondition(
     return _condition_from_mapping(raw, locators)
 
 
-def _load_fixture_backend(automation_root: str | Path, fixture: str | Path) -> FixtureBridge:
-    return FixtureBridge(_normalize_fixture(_load_fixture_document(automation_root, fixture)))
+def _load_fixture_backend(
+    automation_root: str | Path, fixture: str | Path, generated_test_data: dict[str, str] | None = None
+) -> FixtureBridge:
+    fixture_document = _load_fixture_document(automation_root, fixture)
+    return FixtureBridge(_normalize_fixture(expand_test_data_templates(fixture_document, generated_test_data or {})))
 
 
 def _reject_live_cleanup_without_bridge_action(scenario: dict[str, Any]) -> None:
@@ -1324,6 +1345,7 @@ def _create_backend(
     token_env: str | None,
     bridge_session_id: str | None,
     window_binding: str | None,
+    generated_test_data: dict[str, str] | None = None,
 ) -> tuple[Any, str]:
     has_fixture = fixture is not None
     has_bridge = bridge_url is not None
@@ -1332,7 +1354,7 @@ def _create_backend(
     if not has_fixture and not has_bridge:
         raise RunnerError("Specify exactly one of --fixture or --bridge-url", status=2)
     if has_fixture:
-        return _load_fixture_backend(automation_root, fixture), "fixture"
+        return _load_fixture_backend(automation_root, fixture, generated_test_data), "fixture"
 
     import rvr_v3.bridge_client as bridge_client
 

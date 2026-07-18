@@ -15,6 +15,7 @@ MUTATING_ACTIONS = {"click", "delete_if_exists", "select", "toggle", "type"}
 DESTRUCTIVE_ACTIONS = {"delete_if_exists"}
 INPUT_LIKE_ROLES = {"combobox", "input", "password", "searchbox", "textbox"}
 _ENV_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_GENERATED_TEST_DATA_REFERENCE_PATTERN = re.compile(r"\$\{testData\.([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
 class ValidationError(ValueError):
@@ -57,6 +58,8 @@ def validate_documents(
     test_data = _mapping(scenario.raw.get("testData"))
     ownership = _mapping(test_data.get("ownership"))
     ownership_prefix = ownership.get("prefix")
+    _validate_generated_test_data(test_data, ownership_prefix, errors)
+    generated_test_data_keys = _generated_test_data_keys(test_data)
 
     for index, step in enumerate(steps):
         action = str(step.get("action", ""))
@@ -82,18 +85,32 @@ def validate_documents(
         if step.get("action") == "delete_if_exists":
             if not isinstance(ownership_prefix, str) or not ownership_prefix:
                 errors.append("cleanup delete_if_exists requires testData.ownership.prefix")
-            if not _match_uses_owned_value(_mapping(step.get("match")), ownership_prefix):
+            if not _match_uses_owned_value(
+                _mapping(step.get("match")),
+                ownership_prefix,
+                generated_test_data_keys,
+            ):
                 errors.append("cleanup delete_if_exists requires scenario-owned match value")
             _validate_cleanup_assertions(step, locator_map, errors)
             if not (_cleanup_has_postcondition(step, locator_map) or _delete_reports_not_found_success(step)):
                 errors.append("cleanup delete_if_exists requires post-cleanup assertion or not-found success")
 
+    _validate_generated_test_data_references(
+        (scenario.raw, locators.raw),
+        generated_test_data_keys,
+        errors,
+    )
     _validate_final_state_assertions(scenario.raw, locator_map, errors)
 
     if _is_write_scenario(scenario.raw):
         if not isinstance(ownership_prefix, str) or not ownership_prefix:
             errors.append("Write scenario requires testData.ownership.prefix")
-        if not _has_meaningful_cleanup(cleanup_steps, ownership_prefix, locator_map) and not _has_final_state_assertion(scenario.raw, locator_map):
+        if not _has_meaningful_cleanup(
+            cleanup_steps,
+            ownership_prefix,
+            generated_test_data_keys,
+            locator_map,
+        ) and not _has_final_state_assertion(scenario.raw, locator_map):
             errors.append("Write scenario requires cleanup or final-state assertion")
 
     if errors:
@@ -293,6 +310,85 @@ def _evidence_mode(raw: dict[str, Any]) -> str:
     return str(evidence.get("mode", ""))
 
 
+def _validate_generated_test_data(test_data: dict[str, Any], ownership_prefix: Any, errors: list[str]) -> None:
+    ownership = _mapping(test_data.get("ownership"))
+    name_policy = ownership.get("namePolicy", "alnum-dash")
+    if not isinstance(name_policy, str) or name_policy not in {"alnum", "alnum-dash"}:
+        errors.append("testData.ownership.namePolicy must be alnum or alnum-dash")
+    generated = test_data.get("generated")
+    if generated is None:
+        return
+    if not isinstance(generated, dict):
+        errors.append("testData.generated must be a mapping")
+        return
+    if not isinstance(ownership_prefix, str) or not ownership_prefix:
+        errors.append("testData.generated requires testData.ownership.prefix")
+    for key, raw_spec in generated.items():
+        if not isinstance(key, str) or not key:
+            errors.append("testData.generated keys must be non-empty strings")
+            continue
+        if not isinstance(raw_spec, dict):
+            errors.append(f"testData.generated.{key} must be a mapping")
+            continue
+        stem = raw_spec.get("stem", key)
+        max_length = raw_spec.get("maxLength", 64)
+        if not isinstance(stem, str) or not stem:
+            errors.append(f"testData.generated.{key}.stem must be a non-empty string")
+        if not isinstance(max_length, int) or max_length < 8:
+            errors.append(f"testData.generated.{key}.maxLength must be an integer of at least 8")
+
+
+def _generated_test_data_keys(test_data: dict[str, Any]) -> set[str]:
+    """Return declared generated keys that are safe to use for reference checks."""
+
+    generated = test_data.get("generated")
+    if not isinstance(generated, dict):
+        return set()
+    return {key for key in generated if isinstance(key, str) and key}
+
+
+def _validate_generated_test_data_references(
+    documents: tuple[dict[str, Any], ...],
+    generated_keys: set[str],
+    errors: list[str],
+) -> None:
+    """Reject unresolved generated references before review, proof, or execution."""
+
+    unknown_keys: set[str] = set()
+    malformed_generated_ref = False
+
+    def visit(value: Any) -> None:
+        nonlocal malformed_generated_ref
+        if isinstance(value, str):
+            unknown_keys.update(
+                key
+                for key in _GENERATED_TEST_DATA_REFERENCE_PATTERN.findall(value)
+                if key not in generated_keys
+            )
+            return
+        if isinstance(value, list):
+            for item in value:
+                visit(item)
+            return
+        if not isinstance(value, dict):
+            return
+        if "generatedRef" in value:
+            generated_ref = value.get("generatedRef")
+            if not isinstance(generated_ref, str) or not generated_ref:
+                malformed_generated_ref = True
+            elif generated_ref not in generated_keys:
+                unknown_keys.add(generated_ref)
+        for item in value.values():
+            visit(item)
+
+    for document in documents:
+        visit(document)
+    if malformed_generated_ref:
+        errors.append("value.generatedRef must be a non-empty string")
+    for key in sorted(unknown_keys):
+        errors.append(f"Unknown generated test data reference: {key}")
+
+
 def _validate_runtime_env_file(raw: dict[str, Any], errors: list[str]) -> None:
     env_file = raw.get("envFile")
     if env_file is not None and not isinstance(env_file, str):
@@ -413,6 +509,7 @@ def _has_final_state_assertion(raw: dict[str, Any], locator_map: dict[str, dict[
 def _has_meaningful_cleanup(
     cleanup_steps: list[dict[str, Any]],
     ownership_prefix: Any,
+    generated_test_data_keys: set[str],
     locator_map: dict[str, dict[str, Any]],
 ) -> bool:
     for step in cleanup_steps:
@@ -420,14 +517,22 @@ def _has_meaningful_cleanup(
             continue
         if not isinstance(ownership_prefix, str) or not ownership_prefix:
             continue
-        if not _match_uses_owned_value(_mapping(step.get("match")), ownership_prefix):
+        if not _match_uses_owned_value(
+            _mapping(step.get("match")),
+            ownership_prefix,
+            generated_test_data_keys,
+        ):
             continue
         if _cleanup_has_postcondition(step, locator_map):
             return True
     return False
 
 
-def _match_uses_owned_value(match: dict[str, Any], ownership_prefix: Any) -> bool:
+def _match_uses_owned_value(
+    match: dict[str, Any],
+    ownership_prefix: Any,
+    generated_test_data_keys: set[str],
+) -> bool:
     values = list(match.values())
     if not values:
         return False
@@ -435,6 +540,9 @@ def _match_uses_owned_value(match: dict[str, Any], ownership_prefix: Any) -> boo
         if not isinstance(value, str):
             continue
         if value == "${testData.ownership.prefix}":
+            return True
+        generated_match = _GENERATED_TEST_DATA_REFERENCE_PATTERN.fullmatch(value)
+        if generated_match is not None and generated_match.group(1) in generated_test_data_keys:
             return True
         if (
             isinstance(ownership_prefix, str)

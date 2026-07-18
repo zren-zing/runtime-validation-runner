@@ -55,7 +55,12 @@ assertion.
 testData:
   ownership:
     prefix: rvr-v3-${runId}
+    namePolicy: alnum
     cleanup: required
+  generated:
+    recordName:
+      stem: record
+      maxLength: 48
 
 cleanup:
   - action: delete_if_exists
@@ -63,6 +68,15 @@ cleanup:
     match:
       name: ${testData.recordName}
 ```
+
+`generated` values are non-sensitive names created once per `run`. Use
+`value.generatedRef` to type one and `${testData.<name>}` in bridge locator
+fields, cleanup matches, and assertion values. Do not put generated names in
+runtime config, `.env`, or `secretRef`.
+
+`testData.ownership.namePolicy` is `alnum-dash` by default. Set it to `alnum`
+when the target backend permits only letters and digits; the generated prefix,
+stem, and execution token then contain no separators.
 
 ## Locator Example
 
@@ -99,6 +113,8 @@ locators:
 - Write scenarios must declare cleanup or a final-state assertion that proves
   the data is recoverable and not polluting shared state.
 - Secret values use `secretRef`, never inline literals.
+- Non-sensitive scenario-owned names use `testData.generated` and
+  `value.generatedRef`, never `secretRef`.
 - Ordinary username/password login may use `secretRef` entries backed by
   runtime config `secrets`.
 - MFA, CAPTCHA, and external identity challenge flows are out of scope for the

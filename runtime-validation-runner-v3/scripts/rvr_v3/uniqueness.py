@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import uuid
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -9,6 +10,7 @@ from typing import Any
 from rvr_v3.loader import LoadError, load_locators, load_scenario
 from rvr_v3.review import _canonical_digest, _scenario_hash_payload, _scenario_targets
 from rvr_v3.trace import API_VERSION
+from rvr_v3.test_data import GeneratedDataError, create_generated_test_data, expand_test_data_templates
 
 
 _BRIDGE_POLICY_KEYS = {"review", "sensitive"}
@@ -34,13 +36,20 @@ def prove_locators(
 
     scenario_doc = load_scenario(automation_root, scenario)
     locator_doc = load_locators(automation_root, locators)
+    try:
+        generated_test_data = create_generated_test_data(scenario_doc.raw, execution_id=uuid.uuid4().hex)
+        execution_locators = expand_test_data_templates(locator_doc.raw, generated_test_data)
+    except GeneratedDataError as error:
+        raise UniquenessProofError(str(error), status=2) from error
     fixture_path = _resolve_path_under_root(automation_root, fixture, must_exist=True)
-    fixture_doc = _normalize_fixture(_load_json_mapping(fixture_path, fixture))
+    fixture_doc = _normalize_fixture(
+        expand_test_data_templates(_load_json_mapping(fixture_path, fixture), generated_test_data)
+    )
     proof_path = _resolve_path_under_root(automation_root, output_dir, must_exist=False) / "uniqueness-proof.json"
 
     targets: list[dict[str, object]] = []
     for target in sorted(_scenario_targets(scenario_doc.raw)):
-        locator = _locator_for_target(locator_doc.raw, target)
+        locator = _locator_for_target(execution_locators, target)
         candidate_count = _candidate_count(fixture_doc, locator)
         if candidate_count == 0:
             raise UniquenessProofError(f"Scenario target {target} not found in fixture", status=2)

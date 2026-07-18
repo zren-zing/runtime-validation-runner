@@ -32,6 +32,10 @@ JSON through the runner contract layer before acting on it.
 - Store secret values only through `secretRef` entries backed by runtime config
   environment references. Never write secret values to traces, evidence,
   stdout, generated YAML, committed files, or SubAgent prompts.
+- Generate scenario-owned non-sensitive names through `testData.generated` and
+  reference them with `generatedRef` or `${testData.<name>}`. Do not use
+  `secretRef`, `.env`, or fixed instance names for groups, policies, presets,
+  favorites, or other lifecycle test data.
 - Do not use hidden endpoints, source scanning, unrestricted QML method calls,
   full-desktop screenshots, physical input, or test-only business shortcuts.
 - Do not automate CAPTCHA, MFA, or external identity challenges. Test
