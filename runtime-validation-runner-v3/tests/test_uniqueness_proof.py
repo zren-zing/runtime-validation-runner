@@ -56,6 +56,48 @@ def test_prove_locators_writes_fixture_uniqueness_proof(tmp_path: Path) -> None:
     }
 
 
+def test_prove_locators_includes_ensure_fallback_target(tmp_path: Path) -> None:
+    root, scenario, locators, fixture = arrange_uniqueness_root(tmp_path)
+    scenario_doc = read_yaml(scenario)
+    scenario_doc["steps"] = [
+        {
+            "action": "ensure",
+            "target": "login.username",
+            "property": "visible",
+            "equals": True,
+            "whenFalse": {"action": "click", "target": "login.submit"},
+        }
+    ]
+    locator_doc = read_yaml(locators)
+    locator_doc["locators"]["login.submit"] = {
+        "bridge": {
+            "testId": "login.submit",
+            "role": "button",
+            "page": "page.login",
+            "review": {"state": "generated", "reviewer": "generator"},
+        }
+    }
+    fixture_doc = read_json(fixture)
+    fixture_doc["targets"].append(target_payload("login.submit"))
+    fixture_doc["targets"][-1]["role"] = "button"
+    write_yaml(scenario, scenario_doc)
+    write_yaml(locators, locator_doc)
+    write_json(fixture, fixture_doc)
+
+    prove_locators(
+        automation_root=root,
+        scenario=scenario,
+        locators=locators,
+        fixture=fixture,
+        output_dir=root / "review",
+    )
+
+    assert read_json(root / "review" / "uniqueness-proof.json")["targets"] == [
+        {"target": "login.submit", "candidateCount": 1},
+        {"target": "login.username", "candidateCount": 1},
+    ]
+
+
 def test_prove_locators_rejects_duplicate_visible_targets(tmp_path: Path) -> None:
     root, scenario, locators, fixture = arrange_uniqueness_root(
         tmp_path,

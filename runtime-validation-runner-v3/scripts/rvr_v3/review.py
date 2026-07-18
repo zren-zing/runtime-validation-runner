@@ -304,6 +304,9 @@ def _scenario_targets(scenario: dict[str, Any]) -> set[str]:
     for step in [*_sequence(scenario.get("steps")), *_sequence(scenario.get("cleanup"))]:
         if isinstance(step, dict):
             _collect_condition_target(targets, step)
+            when_false = step.get("whenFalse")
+            if isinstance(when_false, dict):
+                _collect_condition_target(targets, when_false)
             for key in ("postcondition", "postCleanupAssertion", "assertion"):
                 condition = step.get(key)
                 if isinstance(condition, dict):

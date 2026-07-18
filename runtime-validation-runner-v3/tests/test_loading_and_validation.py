@@ -914,6 +914,27 @@ def test_step_postcondition_accepts_focused_property(tmp_path: Path) -> None:
     assert result.ok is True
 
 
+def test_ensure_rejects_unrestricted_when_false_branch(tmp_path: Path) -> None:
+    scenario, locators, runtime_config = validation_docs(
+        tmp_path,
+        steps="""
+  - action: ensure
+    target: login.pin
+    property: visible
+    equals: true
+    whenFalse:
+      action: toggle
+      target: login.pin
+""",
+    )
+
+    with pytest.raises(
+        ValidationError,
+        match="ensure whenFalse must contain only click action and target",
+    ):
+        validate_documents(scenario, locators, runtime_config)
+
+
 def test_invalid_review_metadata_fails(tmp_path: Path) -> None:
     scenario, locators, runtime_config = validation_docs(
         tmp_path,

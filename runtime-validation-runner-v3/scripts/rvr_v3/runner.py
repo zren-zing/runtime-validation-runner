@@ -29,7 +29,7 @@ from rvr_v3.validation import ValidationError, _canonical_digest, _scenario_hash
 
 VALUE_ACTIONS = {"select", "type"}
 MUTATING_ACTIONS = {"click", "doubleClick", "drag", "rightClick", "select", "toggle", "type"}
-SUPPORTED_ACTIONS = {*MUTATING_ACTIONS, "focus", "wait"}
+SUPPORTED_ACTIONS = {*MUTATING_ACTIONS, "focus", "wait", "ensure"}
 SCENARIO_ACTIONS = {*SUPPORTED_ACTIONS, "wait"}
 _SENSITIVE_KEY_PARTS = ("password", "pin", "secret", "token", "api_key", "apikey")
 _SENSITIVE_VALUE_CONTEXT_FIELDS = {"actual", "expected", "value", "text", "input"}
@@ -770,10 +770,25 @@ def _execute_scenario_step(
     live_feedbacks: list[tuple[Path, dict[str, Any]]] | None = None,
 ) -> None:
     _validate_executable_step(step)
+    action = str(step["action"])
+    if action == "ensure":
+        _execute_ensure_step(
+            backend,
+            observed,
+            locators,
+            step,
+            entries,
+            runtime_config=runtime_config,
+            generated_test_data=generated_test_data,
+            automation_root=automation_root,
+            step_index=step_index,
+            live_feedbacks=live_feedbacks,
+        )
+        return
+
     locator = _locator_for_target(locators, str(step["target"]))
     resolved_value = _resolve_step_value(step, runtime_config or {}, generated_test_data or {})
     before = len(backend.actions)
-    action = str(step["action"])
     if action == "wait":
         backend.wait(_wait_condition_from_step(step, locators))
     else:
@@ -819,6 +834,77 @@ def _execute_scenario_step(
                 ),
             )
         )
+
+
+def _execute_ensure_step(
+    backend: Any,
+    observed: dict[str, Any],
+    locators: dict[str, Any],
+    step: dict[str, Any],
+    entries: list[dict[str, Any]],
+    *,
+    runtime_config: dict[str, Any] | None,
+    generated_test_data: dict[str, str] | None,
+    automation_root: str | Path | None,
+    step_index: int,
+    live_feedbacks: list[tuple[Path, dict[str, Any]]] | None,
+) -> None:
+    """Ensure a condition without toggling an already-satisfied UI surface."""
+
+    condition = _condition_from_mapping(step, locators)
+    property_name = str(condition["property"])
+    expected = condition.get("equals")
+    if isinstance(backend, FixtureBridge):
+        actual = backend.property_for_assertion(condition["target"], property_name)
+    else:
+        try:
+            actual = backend.property(condition["target"], property_name)
+        except JsonRpcError as error:
+            if error.code != ERROR_TARGET_NOT_FOUND or property_name != "visible" or expected is not True:
+                raise
+            actual = False
+
+    trace_condition = {
+        "target": str(step["target"]),
+        "property": property_name,
+        "equals": expected,
+    }
+    if actual == expected:
+        entries.append({"action": "ensure", "condition": trace_condition, "satisfied": True})
+        return
+
+    when_false = step.get("whenFalse")
+    if not isinstance(when_false, dict):
+        raise RunnerError("Ensure step requires whenFalse", status=2)
+    branch_step = {
+        "action": when_false.get("action"),
+        "target": when_false.get("target"),
+        "postcondition": {
+            "target": str(step["target"]),
+            "property": property_name,
+            "equals": expected,
+        },
+    }
+    entries.append(
+        {
+            "action": "ensure",
+            "condition": trace_condition,
+            "satisfied": False,
+            "whenFalse": {"action": branch_step["action"], "target": branch_step["target"]},
+        }
+    )
+    _execute_scenario_step(
+        backend,
+        observed,
+        locators,
+        branch_step,
+        entries,
+        runtime_config=runtime_config,
+        generated_test_data=generated_test_data,
+        automation_root=automation_root,
+        step_index=step_index,
+        live_feedbacks=live_feedbacks,
+    )
 
 
 def _live_feedback_relative_path(step_index: int, action: str) -> Path:

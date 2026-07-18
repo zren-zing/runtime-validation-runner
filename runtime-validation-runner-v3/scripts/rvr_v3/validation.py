@@ -69,6 +69,7 @@ def validate_documents(
         if _action_needs_target(action) and isinstance(target, str) and target not in locator_map:
             errors.append(f"Step {index} target {target} is not defined in locators")
         _validate_step_postcondition(index, step, locator_map, errors)
+        _validate_ensure_step(index, step, locator_map, errors)
         _validate_sensitive_step(index, step, locator_map, runtime_secrets, errors)
         if (
             scenario_review_state == "reviewed"
@@ -603,6 +604,27 @@ def _validate_step_postcondition(
         errors.append(f"Step {index} wait requires property/equals or postcondition")
 
 
+def _validate_ensure_step(
+    index: int,
+    step: dict[str, Any],
+    locator_map: dict[str, dict[str, Any]],
+    errors: list[str],
+) -> None:
+    if step.get("action") != "ensure":
+        return
+    _validate_condition_mapping(step, "ensure condition", locator_map, errors)
+    when_false = step.get("whenFalse")
+    if not isinstance(when_false, dict):
+        errors.append(f"Step {index} ensure requires whenFalse mapping")
+        return
+    if set(when_false) != {"action", "target"} or when_false.get("action") != "click":
+        errors.append(f"Step {index} ensure whenFalse must contain only click action and target")
+        return
+    target = when_false.get("target")
+    if not isinstance(target, str) or target not in locator_map:
+        errors.append(f"Step {index} ensure whenFalse target {target} is not defined in locators")
+
+
 def _validate_condition_mapping(
     condition: dict[str, Any],
     label: str,
@@ -647,5 +669,6 @@ def _action_needs_target(action: str) -> bool:
         "select",
         "toggle",
         "type",
+        "ensure",
         "wait",
     }

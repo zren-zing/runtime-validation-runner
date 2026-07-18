@@ -106,6 +106,15 @@ locators:
   becoming actionable after a parent surface is shown. The wait target must be
   the child control and must assert an allowlisted property such as `visible`
   or `enabled`; do not use fixed sleeps.
+- Use `ensure` only to make a toggle-style parent action idempotent across
+  retained live UI state. The ensure step declares its required
+  `target`/`property`/`equals` condition and may contain only
+  `whenFalse: { action: click, target: <logical-target> }`. When the condition
+  is already true, the runner records the satisfied ensure and does not click;
+  otherwise it performs the single click and verifies the ensure condition.
+  For an `equals: true` visible condition, a bridge `target not found` result is
+  treated as not visible so the allowed fallback can reveal the target.
+  `ensure` is scenario-owned control flow and is not a SubAgent next action.
 - Bridge locators must include page scope.
 - Mutating steps require reviewed locators.
 - MVP scenarios are limited to low-risk and recoverable workflows.

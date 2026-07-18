@@ -592,6 +592,65 @@ def test_run_executes_explicit_wait_step_for_the_next_action_target(tmp_path: Pa
     }
 
 
+def test_run_ensure_skips_toggle_click_when_condition_is_already_satisfied(tmp_path: Path) -> None:
+    fixture = fixture_payload()
+    fixture["state"]["currentPage"] = "page.home"  # type: ignore[index]
+    fixture["tree"]["page"] = "page.home"  # type: ignore[index]
+    fixture["tree"]["elements"][3] = {  # type: ignore[index]
+        **fixture["tree"]["elements"][3],  # type: ignore[index]
+        "page": "page.home",
+    }
+    scenario = scenario_payload(
+        steps=[
+            {
+                "action": "ensure",
+                "target": "page.home",
+                "property": "visible",
+                "equals": True,
+                "whenFalse": {"action": "click", "target": "login.submit"},
+            }
+        ]
+    )
+    root, scenario_path, locators, runtime, fixture_path, output_dir = arrange_root(
+        tmp_path,
+        scenario=scenario,
+        fixture=fixture,
+    )
+
+    assert run_scenario(root, scenario_path, locators, runtime, fixture_path, output_dir) == 0
+
+    trace = read_json(latest_run(output_dir) / "trace.json")
+    assert trace["entries"] == [
+        {
+            "action": "ensure",
+            "condition": {"target": "page.home", "property": "visible", "equals": True},
+            "satisfied": True,
+        }
+    ]
+
+
+def test_run_ensure_clicks_once_when_condition_is_not_satisfied(tmp_path: Path) -> None:
+    scenario = scenario_payload(
+        steps=[
+            {
+                "action": "ensure",
+                "target": "page.home",
+                "property": "visible",
+                "equals": True,
+                "whenFalse": {"action": "click", "target": "login.submit"},
+            }
+        ]
+    )
+    root, scenario_path, locators, runtime, fixture_path, output_dir = arrange_root(tmp_path, scenario=scenario)
+
+    assert run_scenario(root, scenario_path, locators, runtime, fixture_path, output_dir) == 0
+
+    trace = read_json(latest_run(output_dir) / "trace.json")
+    assert [entry["action"] for entry in trace["entries"]] == ["ensure", "click", "wait"]
+    assert trace["entries"][0]["satisfied"] is False
+    assert trace["entries"][1]["target"] == "login.submit"
+
+
 def test_run_uses_fixture_backend_for_cross_target_postcondition(tmp_path: Path) -> None:
     fixture = fixture_payload()
     elements = fixture["tree"]["elements"]  # type: ignore[index]
