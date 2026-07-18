@@ -41,7 +41,7 @@ _TRANSITION_KEYS = {"effects", "properties", "remove", "removed", "state"}
 _TRANSITION_EVENTS = {"onClick", "onDelete", "onDoubleClick", "onDrag", "onFocus", "onRightClick", "onSelect", "onToggle", "onType"}
 
 _ACTION_ROLES: dict[str, set[str]] = {
-    "click": {"button", "checkbox", "link", "menuitem", "option", "radio", "tab"},
+    "click": {"button", "checkbox", "link", "menuitem", "option", "panel", "radio", "tab"},
     "doubleClick": {"button", "checkbox", "link", "menuitem", "option", "radio", "row", "tab", "treeitem"},
     "drag": {"slider"},
     "focus": {"combobox", "input", "password", "qquicktextinput", "searchbox", "textbox"},

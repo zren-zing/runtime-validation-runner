@@ -308,6 +308,26 @@ def test_fixture_click_changes_declared_state() -> None:
     ]
 
 
+def test_fixture_click_allows_interactive_panel_surface() -> None:
+    payload = fixture_payload()
+    payload["targets"].append(
+        {
+            "testId": "video.surface",
+            "role": "panel",
+            "page": "login",
+            "bounds": {"x": 10, "y": 100, "width": 240, "height": 160},
+            "enabled": True,
+            "visible": True,
+            "onClick": {"state": {"mode": "surface-activated"}},
+        }
+    )
+    bridge = FixtureBridge(payload)
+
+    bridge.click({"testId": "video.surface", "page": "login"})
+
+    assert bridge.state()["mode"] == "surface-activated"
+
+
 def test_fixture_click_applies_declared_cross_target_effect() -> None:
     payload = fixture_payload()
     payload["targets"][1]["onClick"] = {
