@@ -285,6 +285,19 @@ Responsibilities:
 - Support declarative `wait` steps that poll a scenario target and allowlisted
   property before the next action. A wait step does not pre-resolve the target,
   so it can wait for a child control that appears after a preceding action.
+- For live bridge proof, poll through short `rvr.property` requests rather
+  than a single blocking bridge wait request. This returns control to the Qt
+  GUI event loop between polls while retaining the runner's 3-second wait
+  bound and the first matching observation as the postcondition evidence.
+- A live `visible: false` condition treats an absent target as not visible;
+  missing targets remain unresolved for every other property or expected value.
+- A wait condition or postcondition may declare an integer `timeoutMs` from
+  `1` to `30000` when a documented external boundary, such as first-frame
+  rendering, requires a condition-specific budget. This does not change the
+  default 3-second bound for other conditions.
+- Support constrained `ensure` steps for idempotent toggle-style navigation:
+  the runner skips an already-satisfied condition, or performs the declared
+  `whenFalse` click and verifies the condition as its postcondition.
 - Record result JSON, action trace, and evidence.
 - For live proof, record the bridge state/tree, action result, redacted log
   tail, and relevant API outcome for each mutating step when available.

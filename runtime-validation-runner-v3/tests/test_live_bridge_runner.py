@@ -10,7 +10,7 @@ import pytest
 import yaml
 
 from rvr_v3.cli import main
-from rvr_v3.jsonrpc import ERROR_SECURITY_DENIED, make_error, make_success
+from rvr_v3.jsonrpc import ERROR_SECURITY_DENIED, ERROR_TARGET_NOT_FOUND, make_error, make_success
 from rvr_v3.runner import (
     RunnerError,
     _read_redacted_tail_lines,
@@ -65,6 +65,9 @@ class FakeBridgeServer:
         self.double_clicked = False
         self.typed_value: str | None = None
         self.selected_value: str | None = None
+        self.fail_property_after_wait = False
+        self.home_property_reads = 0
+        self.home_transition_after_property_reads: int | None = None
         self.bridge_logs = [
             {"level": "info", "message": "login view ready"},
             {"level": "warning", "message": "token=raw-bridge-token"},
@@ -128,6 +131,12 @@ class FakeBridgeServer:
             self.double_clicked = True
             result = self._state()
         elif method == "rvr.property":
+            if (
+                self.fail_property_after_wait
+                and params["locator"].get("testId") == "page.home"
+                and self.home_property_reads > 0
+            ):
+                return make_error(request["id"], ERROR_TARGET_NOT_FOUND, "target not found")
             result = self._property(params["locator"], str(params["name"]))
         elif method == "rvr.wait":
             result = self._wait(params["condition"])
@@ -204,6 +213,14 @@ class FakeBridgeServer:
         if name == "value" and test_id == "profile.country":
             return self.selected_value
         if name == "visible" and test_id == "page.home":
+            self.home_property_reads += 1
+            if (
+                self.pending_home_transition
+                and self.home_transition_after_property_reads is not None
+                and self.home_property_reads >= self.home_transition_after_property_reads
+            ):
+                self.current_page = "page.home"
+                self.pending_home_transition = False
             return self.current_page == "page.home"
         return None
 
@@ -539,7 +556,7 @@ def test_act_can_use_live_bridge_url_and_token_env(
     ) == 0
 
     methods = [request["method"] for request in server.requests]
-    assert methods == ["rvr.find", "rvr.focus", "rvr.wait", "rvr.property", "rvr.state"]
+    assert methods == ["rvr.find", "rvr.focus", "rvr.property", "rvr.state"]
     assert all(request["params"]["bridgeSessionId"] == "session-live" for request in server.requests)
     assert all(request["params"]["windowBinding"] == "window-live" for request in server.requests)
 
@@ -1296,6 +1313,7 @@ evidence:
     feedback = read_json(run_dir / feedback_refs[0])
     feedback_text = json.dumps(feedback)
     assert feedback["action"]["action"] == "click"
+    assert feedback["actionResult"]["currentPage"] == "page.home"
     assert feedback["postActionState"]["currentPage"] == "page.home"
     assert feedback["postActionTree"]["page"] == "page.home"
     assert feedback["logTail"]["sources"][0]["name"] == "app"
@@ -1379,13 +1397,20 @@ def test_log_read_error_does_not_expose_absolute_path(tmp_path: Path) -> None:
     assert str(unreadable_path.resolve()) not in str(exc_info.value)
 
 
-def test_live_run_waits_before_failing_page_transition_postcondition(
+def test_live_run_polls_properties_until_a_page_transition_postcondition_is_satisfied(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root, scenario, locators, runtime, output_dir = arrange_root(tmp_path)
+    scenario_doc = yaml.safe_load(scenario.read_text(encoding="utf-8"))
+    scenario_doc["steps"][1]["postcondition"]["timeoutMs"] = 1_000
+    scenario_doc["metadata"]["review"]["reviewStamp"]["scenarioHash"] = _canonical_digest(
+        _scenario_hash_payload(scenario_doc)
+    )
+    write_yaml(scenario, scenario_doc)
     server = FakeBridgeServer()
     server.defer_click_page_transition = True
+    server.home_transition_after_property_reads = 2
     install_fake_bridge(monkeypatch, server)
     monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
 
@@ -1405,9 +1430,154 @@ def test_live_run_waits_before_failing_page_transition_postcondition(
     ) == 0
 
     methods = [request["method"] for request in server.requests]
-    assert "rvr.wait" in methods
+    assert "rvr.wait" not in methods
+    assert methods.count("rvr.property") == 3
     result = read_json(latest_run(output_dir) / "result.json")
     assert result["executionStatus"] == "passed"
+
+
+def test_live_run_rejects_an_invalid_condition_timeout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, scenario, locators, runtime, output_dir = arrange_root(tmp_path)
+    scenario_doc = yaml.safe_load(scenario.read_text(encoding="utf-8"))
+    scenario_doc["steps"][1]["postcondition"]["timeoutMs"] = 0
+    scenario_doc["metadata"]["review"]["reviewStamp"]["scenarioHash"] = _canonical_digest(
+        _scenario_hash_payload(scenario_doc)
+    )
+    write_yaml(scenario, scenario_doc)
+    server = FakeBridgeServer()
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+
+    assert main(
+        [
+            "run",
+            *live_options(root, output_dir),
+            "--scenario",
+            str(scenario.relative_to(root)),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--runtime-config",
+            str(runtime.relative_to(root)),
+            "--proof-mode",
+            "live",
+        ]
+    ) == 1
+
+
+def test_live_run_does_not_reread_a_target_after_property_poll_matches(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, scenario, locators, runtime, output_dir = arrange_root(tmp_path)
+    server = FakeBridgeServer()
+    server.fail_property_after_wait = True
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+
+    assert main(
+        [
+            "run",
+            *live_options(root, output_dir),
+            "--scenario",
+            str(scenario.relative_to(root)),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--runtime-config",
+            str(runtime.relative_to(root)),
+            "--proof-mode",
+            "live",
+        ]
+    ) == 0
+
+    methods = [request["method"] for request in server.requests]
+    assert "rvr.wait" not in methods
+    assert methods.count("rvr.property") == 2
+
+
+def test_live_run_treats_a_missing_target_as_not_visible(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, scenario, locators, runtime, output_dir = arrange_root(tmp_path)
+    scenario_doc = yaml.safe_load(scenario.read_text(encoding="utf-8"))
+    scenario_doc["steps"][1]["postcondition"]["equals"] = False
+    scenario_doc["metadata"]["review"]["reviewStamp"]["scenarioHash"] = _canonical_digest(
+        _scenario_hash_payload(scenario_doc)
+    )
+    write_yaml(scenario, scenario_doc)
+    server = FakeBridgeServer()
+    server.fail_property_after_wait = True
+    server.home_property_reads = 1
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+
+    assert main(
+        [
+            "run",
+            *live_options(root, output_dir),
+            "--scenario",
+            str(scenario.relative_to(root)),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--runtime-config",
+            str(runtime.relative_to(root)),
+            "--proof-mode",
+            "live",
+        ]
+    ) == 0
+
+    methods = [request["method"] for request in server.requests]
+    assert "rvr.wait" not in methods
+    assert methods.count("rvr.property") == 2
+
+
+def test_live_run_preserves_mutation_feedback_when_postcondition_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, scenario, locators, runtime, output_dir = arrange_root(tmp_path)
+    server = FakeBridgeServer()
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+
+    original_property = server._property
+
+    def fail_property(locator: dict[str, Any], name: str) -> Any:
+        if locator.get("testId") == "page.home" and name == "visible":
+            return False
+        return original_property(locator, name)
+
+    monkeypatch.setattr(server, "_property", fail_property)
+
+    status = main(
+        [
+            "run",
+            *live_options(root, output_dir),
+            "--scenario",
+            str(scenario.relative_to(root)),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--runtime-config",
+            str(runtime.relative_to(root)),
+            "--proof-mode",
+            "live",
+        ]
+    )
+
+    assert status == 1
+    run_dir = latest_run(output_dir)
+    result = read_json(run_dir / "result.json")
+    trace = read_json(run_dir / "trace.json")
+    feedback = read_json(run_dir / "sanitized" / "live-feedback" / "step-001-click.json")
+    assert result["executionStatus"] == "failed"
+    assert result["releaseReady"] is False
+    assert isinstance(result["error"], str)
+    assert trace["status"] == "failed"
+    assert feedback["action"]["action"] == "click"
+    assert feedback["postActionState"]["currentPage"] == "page.home"
 
 
 def test_live_run_rejects_cleanup_delete_before_release_ready(

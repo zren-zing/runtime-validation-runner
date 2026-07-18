@@ -640,6 +640,11 @@ def _validate_condition_mapping(
         errors.append(f"{label.title()} target {target} is not defined in locators")
     if property_name not in SAFE_PROPERTIES:
         errors.append(f"Property {property_name} is not supported in {label}")
+    timeout_ms = condition.get("timeoutMs")
+    if timeout_ms is not None and (
+        isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or not 1 <= timeout_ms <= 30_000
+    ):
+        errors.append(f"{label.title()} timeoutMs must be an integer from 1 to 30000")
 
 
 def _is_executable_condition(value: Any, locator_map: dict[str, dict[str, Any]]) -> bool:

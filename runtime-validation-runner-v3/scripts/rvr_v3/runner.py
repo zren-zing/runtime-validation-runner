@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sys
+import time
 import uuid
 from copy import deepcopy
 from functools import wraps
@@ -35,6 +36,9 @@ _SENSITIVE_KEY_PARTS = ("password", "pin", "secret", "token", "api_key", "apikey
 _SENSITIVE_VALUE_CONTEXT_FIELDS = {"actual", "expected", "value", "text", "input"}
 _BRIDGE_POLICY_KEYS = {"review", "sensitive"}
 _CLEANUP_SUCCESS_ALIAS_KEYS = ("notFoundOk", "notFoundIsSuccess", "reportsNotFoundAsSuccess")
+_LIVE_PROPERTY_WAIT_TIMEOUT_SECONDS = 3.0
+_LIVE_PROPERTY_WAIT_INTERVAL_SECONDS = 0.05
+_MAX_LIVE_PROPERTY_WAIT_TIMEOUT_MS = 30_000
 _OBSERVED_STATE_PROPERTY_KEYS = {
     "bounds",
     "checked",
@@ -175,6 +179,34 @@ class BridgeBackend:
         self._record({"action": "wait", "condition": deepcopy(condition)})
         return result
 
+    def wait_for_property(self, condition: dict[str, Any]) -> dict[str, Any]:
+        """Poll a property with short RPCs so the GUI thread can process QML events."""
+
+        target = condition.get("target")
+        property_name = condition.get("property")
+        if not isinstance(target, dict) or not isinstance(property_name, str) or "equals" not in condition:
+            raise RunnerError("Malformed live wait condition", status=2)
+
+        expected = condition["equals"]
+        deadline = time.monotonic() + _live_condition_timeout_seconds(condition)
+        while True:
+            try:
+                actual = self.property(target, property_name)
+            except JsonRpcError as error:
+                if error.code != ERROR_TARGET_NOT_FOUND:
+                    raise
+                # A removed QML item is semantically not visible; other missing-target
+                # conditions remain unresolved so they cannot create false positives.
+                actual = False if property_name == "visible" and expected is False else object()
+            if actual == expected:
+                self._record({"action": "wait", "condition": deepcopy(condition)})
+                return {"matched": True}
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RunnerError("Live wait condition timed out", status=1)
+            time.sleep(min(_LIVE_PROPERTY_WAIT_INTERVAL_SECONDS, remaining))
+
     def _record(self, action: dict[str, Any]) -> None:
         self.actions = [*self.actions, action]
 
@@ -296,7 +328,10 @@ def act(
     if action == "wait":
         if condition is None:
             raise RunnerError("Wait action requires --postcondition", status=2)
-        backend.wait(condition)
+        if isinstance(backend, BridgeBackend):
+            _wait_for_live_condition(backend, condition)
+        else:
+            backend.wait(condition)
     else:
         backend.find(locator)
         _dispatch(
@@ -466,41 +501,87 @@ def run(
     )
     if backend_proof_mode != proof_mode:
         raise RunnerError(f"--proof-mode {proof_mode} does not match selected {backend_proof_mode} backend", status=2)
+    bundle = _create_bundle(automation_root, output_dir) if proof_mode == "live" else None
     observed = _fixture_observation(backend) if backend_proof_mode == "fixture" else {}
     entries: list[dict[str, Any]] = []
     live_feedbacks: list[tuple[Path, dict[str, Any]]] = []
-    for step_index, step in enumerate(_sequence(execution_scenario.get("steps"))):
-        if not isinstance(step, dict):
-            continue
-        _execute_scenario_step(
-            backend,
-            observed,
-            execution_locators,
-            step,
-            entries,
-            runtime_doc.raw,
-            generated_test_data,
-            automation_root=automation_root,
-            step_index=step_index,
-            live_feedbacks=live_feedbacks,
-        )
-    for step in _sequence(execution_scenario.get("cleanup")):
-        if not isinstance(step, dict):
-            continue
-        _execute_cleanup_step(backend, observed, execution_locators, step, entries)
-    _execute_final_assertions(backend, observed, execution_locators, execution_scenario, entries)
-
-    bundle = _create_bundle(automation_root, output_dir)
-    feedback_paths: list[Path] = []
-    for relative_path, feedback in live_feedbacks:
-        feedback_paths.append(bundle.write_sanitized_artifact(relative_path, feedback))
-    state_path = bundle.write_sanitized_artifact("state.json", _sanitize(_proof_state(backend, observed)))
-    artifact_hashes = {
-        path: _sha256_file(path)
-        for path in [state_path, *feedback_paths]
-    }
     scenario_id = _scenario_id(scenario_doc.raw)
-    status = "passed"
+    try:
+        for step_index, step in enumerate(_sequence(execution_scenario.get("steps"))):
+            if not isinstance(step, dict):
+                continue
+            _execute_scenario_step(
+                backend,
+                observed,
+                execution_locators,
+                step,
+                entries,
+                runtime_doc.raw,
+                generated_test_data,
+                automation_root=automation_root,
+                step_index=step_index,
+                live_feedbacks=live_feedbacks,
+            )
+        for step in _sequence(execution_scenario.get("cleanup")):
+            if not isinstance(step, dict):
+                continue
+            _execute_cleanup_step(backend, observed, execution_locators, step, entries)
+        _execute_final_assertions(backend, observed, execution_locators, execution_scenario, entries)
+    except Exception as error:
+        if bundle is not None:
+            _write_run_artifacts(
+                bundle=bundle,
+                backend=backend,
+                observed=observed,
+                scenario_doc=scenario_doc.raw,
+                locator_doc=locator_set.raw,
+                scenario_id=scenario_id,
+                proof_mode=proof_mode,
+                entries=entries,
+                live_feedbacks=live_feedbacks,
+                status="failed",
+                error=error,
+            )
+        raise
+
+    if bundle is None:
+        bundle = _create_bundle(automation_root, output_dir)
+    return _write_run_artifacts(
+        bundle=bundle,
+        backend=backend,
+        observed=observed,
+        scenario_doc=scenario_doc.raw,
+        locator_doc=locator_set.raw,
+        scenario_id=scenario_id,
+        proof_mode=proof_mode,
+        entries=entries,
+        live_feedbacks=live_feedbacks,
+        status="passed",
+    )
+
+
+def _write_run_artifacts(
+    *,
+    bundle: EvidenceBundle,
+    backend: Any,
+    observed: dict[str, Any],
+    scenario_doc: dict[str, Any],
+    locator_doc: dict[str, Any],
+    scenario_id: str,
+    proof_mode: str,
+    entries: list[dict[str, Any]],
+    live_feedbacks: list[tuple[Path, dict[str, Any]]],
+    status: str,
+    error: Exception | None = None,
+) -> dict[str, Any]:
+    """Persist a complete run bundle for both successful and failed executions."""
+
+    feedback_paths = [
+        bundle.write_sanitized_artifact(relative_path, feedback)
+        for relative_path, feedback in live_feedbacks
+    ]
+    state_path = bundle.write_sanitized_artifact("state.json", _sanitize(_proof_state(backend, observed)))
+    artifact_hashes = {path: _sha256_file(path) for path in [state_path, *feedback_paths]}
     release_ready = proof_mode == "live" and status == "passed"
     write_trace(
         bundle.trace_path,
@@ -513,26 +594,21 @@ def run(
         evidence_root=bundle.root,
     )
     result_path = bundle.root / "result.json"
-    result_path.write_text(
-        json.dumps(
-            {
-                "apiVersion": "runtime-validation-runner-v3/v1",
-                "kind": "RunResult",
-                "runId": bundle.run_id,
-                "scenarioId": scenario_id,
-                "status": status,
-                "executionStatus": status,
-                "proofMode": proof_mode,
-                "releaseReady": release_ready,
-                "scenarioHash": _canonical_digest(_scenario_hash_payload(scenario_doc.raw)),
-                "locatorHash": _canonical_digest(locator_set.raw),
-            },
-            indent=2,
-            sort_keys=True,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    result = {
+        "apiVersion": "runtime-validation-runner-v3/v1",
+        "kind": "RunResult",
+        "runId": bundle.run_id,
+        "scenarioId": scenario_id,
+        "status": status,
+        "executionStatus": status,
+        "proofMode": proof_mode,
+        "releaseReady": release_ready,
+        "scenarioHash": _canonical_digest(_scenario_hash_payload(scenario_doc)),
+        "locatorHash": _canonical_digest(locator_doc),
+    }
+    if error is not None:
+        result["error"] = _sanitize_log_payload(str(error))
+    result_path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     bundle.write_summary(
         scenario_id=scenario_id,
         status=status,
@@ -586,27 +662,27 @@ def _dispatch(
     value: str | None = None,
     secret: bool = False,
     secret_ref: str | None = None,
-) -> None:
+) -> Any:
     if action == "click":
-        backend.click(locator)
+        return backend.click(locator)
     elif action == "rightClick":
-        backend.right_click(locator)
+        return backend.right_click(locator)
     elif action == "doubleClick":
-        backend.double_click(locator)
+        return backend.double_click(locator)
     elif action == "drag":
-        backend.drag(locator, delta_x=delta_x, delta_y=delta_y)
+        return backend.drag(locator, delta_x=delta_x, delta_y=delta_y)
     elif action == "focus":
-        backend.focus(locator)
+        return backend.focus(locator)
     elif action == "type":
         if value is None:
             raise RunnerError("Action type requires --value or --secret-ref", status=2)
-        backend.type(locator, value, secret=secret, secret_ref=secret_ref)
+        return backend.type(locator, value, secret=secret, secret_ref=secret_ref)
     elif action == "select":
         if value is None:
             raise RunnerError("Action select requires --value", status=2)
-        backend.select(locator, value)
+        return backend.select(locator, value)
     elif action == "toggle":
-        backend.toggle(locator)
+        return backend.toggle(locator)
     else:
         raise JsonRpcError(ERROR_INVALID_REQUEST, f"Unsupported action: {action}", {"action": action})
 
@@ -789,11 +865,16 @@ def _execute_scenario_step(
     locator = _locator_for_target(locators, str(step["target"]))
     resolved_value = _resolve_step_value(step, runtime_config or {}, generated_test_data or {})
     before = len(backend.actions)
+    action_result: Any = None
     if action == "wait":
-        backend.wait(_wait_condition_from_step(step, locators))
+        condition = _wait_condition_from_step(step, locators)
+        if isinstance(backend, BridgeBackend):
+            _wait_for_live_condition(backend, condition)
+        else:
+            backend.wait(condition)
     else:
         backend.find(locator)
-        _dispatch(
+        action_result = _dispatch(
             backend,
             action,
             locator,
@@ -807,8 +888,6 @@ def _execute_scenario_step(
     new_actions = backend.actions[before:]
     _append_action_entries(entries, new_actions, step)
     postcondition = None if action == "wait" else _postcondition_from_step(step, locators)
-    if postcondition is not None:
-        _verify_postcondition(backend, observed, postcondition, entries)
     if (
         isinstance(backend, BridgeBackend)
         and str(step["action"]) in MUTATING_ACTIONS
@@ -830,10 +909,13 @@ def _execute_scenario_step(
                     backend=backend,
                     runtime_config=runtime_config or {},
                     action_entry=action_entry,
+                    action_result=action_result,
                     step=step,
                 ),
             )
         )
+    if postcondition is not None:
+        _verify_postcondition(backend, observed, postcondition, entries)
 
 
 def _execute_ensure_step(
@@ -917,10 +999,12 @@ def _live_feedback_payload(
     backend: BridgeBackend,
     runtime_config: dict[str, Any],
     action_entry: dict[str, Any],
+    action_result: Any,
     step: dict[str, Any],
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "action": _sanitize_log_payload(action_entry),
+        "actionResult": _sanitize_log_payload(action_result),
         "postActionState": _sanitize_log_payload(backend.state()),
         "postActionTree": _sanitize_log_payload(backend.tree()),
     }
@@ -1265,6 +1349,7 @@ def _postcondition_from_step(
         "targetName": target,
         "property": property_name,
         "equals": postcondition.get("equals"),
+        **({"timeoutMs": postcondition["timeoutMs"]} if "timeoutMs" in postcondition else {}),
     }
 
 
@@ -1291,21 +1376,43 @@ def _verify_postcondition(
         "property": property_name,
         "equals": condition.get("equals"),
     }
-    bridge_wait_condition = {
-        "target": target,
-        "property": property_name,
-        "equals": condition.get("equals"),
-    }
     if isinstance(backend, BridgeBackend):
-        backend.wait(bridge_wait_condition)
-        actual = _observed_property(backend, observed, target, property_name)
-        if actual != condition.get("equals"):
-            raise RunnerError("Postcondition not satisfied", status=1)
+        _wait_for_live_condition(
+            backend,
+            {
+                "target": target,
+                "property": property_name,
+                "equals": condition.get("equals"),
+                **({"timeoutMs": condition["timeoutMs"]} if "timeoutMs" in condition else {}),
+            },
+        )
+        return
     else:
         actual = backend.property_for_assertion(target, property_name)
         if actual != condition.get("equals"):
             raise RunnerError("Postcondition not satisfied", status=1)
         entries.append({"action": "wait", "condition": wait_condition})
+
+
+def _wait_for_live_condition(backend: BridgeBackend, condition: dict[str, Any]) -> None:
+    """Validate and poll a live condition without issuing the blocking bridge wait RPC."""
+
+    property_name = condition.get("property")
+    if not isinstance(property_name, str):
+        raise RunnerError("Malformed live wait condition", status=2)
+    _validate_supported_property(property_name)
+    backend.wait_for_property(condition)
+
+
+def _live_condition_timeout_seconds(condition: dict[str, Any]) -> float:
+    """Resolve a bounded condition-specific live wait budget."""
+
+    timeout_ms = condition.get("timeoutMs")
+    if timeout_ms is None:
+        return _LIVE_PROPERTY_WAIT_TIMEOUT_SECONDS
+    if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or not 1 <= timeout_ms <= _MAX_LIVE_PROPERTY_WAIT_TIMEOUT_MS:
+        raise RunnerError("Live condition timeoutMs must be an integer from 1 to 30000", status=2)
+    return timeout_ms / 1_000.0
 
 
 def _append_action_entries(
@@ -1365,6 +1472,7 @@ def _condition_from_mapping(raw: dict[str, Any], locators: dict[str, Any]) -> di
         "target": _locator_for_target(locators, target),
         "property": property_name,
         "equals": raw.get("equals"),
+        **({"timeoutMs": raw["timeoutMs"]} if "timeoutMs" in raw else {}),
     }
 
 
