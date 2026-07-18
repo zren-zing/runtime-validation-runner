@@ -60,6 +60,16 @@ def test_bridge_boundary_documents_loopback_token_session_and_release_limits() -
         assert required_text in readme
 
 
+def test_bridge_contract_requires_wait_to_propagate_target_resolution_errors() -> None:
+    contract = (PROJECT_ROOT / "docs" / "bridge-contract.md").read_text(encoding="utf-8")
+    normalized_contract = " ".join(contract.split())
+
+    assert "wait must fail immediately" in normalized_contract
+    assert "ERROR_TARGET_AMBIGUOUS" in normalized_contract
+    assert "missing target may remain unsatisfied" in normalized_contract
+    assert "wait timeout" in normalized_contract
+
+
 def test_bridge_skeleton_requires_and_stores_token_in_memory_only() -> None:
     header = read_bridge_file("TestBridge.h")
     implementation = read_bridge_file("TestBridge.cpp")

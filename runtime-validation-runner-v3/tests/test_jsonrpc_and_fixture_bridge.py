@@ -651,6 +651,32 @@ def test_wait_fails_for_unsatisfied_target_property_equals_condition() -> None:
     assert "Wait condition not satisfied" in exc_info.value.message
 
 
+def test_wait_propagates_ambiguous_target_resolution_error() -> None:
+    payload = fixture_payload()
+    payload["targets"].append(
+        {
+            "testId": "login.submit.secondary",
+            "role": "button",
+            "name": "Submit",
+            "page": "login",
+            "visible": True,
+        }
+    )
+    bridge = FixtureBridge(payload)
+
+    with pytest.raises(JsonRpcError) as exc_info:
+        bridge.wait(
+            {
+                "target": {"role": "button", "name": "Submit", "page": "login"},
+                "property": "visible",
+                "equals": True,
+            }
+        )
+
+    assert exc_info.value.code == ERROR_TARGET_AMBIGUOUS
+    assert exc_info.value.data == {"matches": ["login.submit", "login.submit.secondary"]}
+
+
 @pytest.mark.parametrize(
     "condition",
     (

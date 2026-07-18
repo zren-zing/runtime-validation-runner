@@ -297,6 +297,15 @@ Example:
 }
 ```
 
+Target resolution remains part of the wait contract. A wait must fail immediately
+with `ERROR_TARGET_AMBIGUOUS` (`-32011`) when the locator matches multiple
+unrelated visible targets; implementations must not convert ambiguity into a wait
+timeout. A missing target may remain unsatisfied until the deadline because live
+QML controls can be created while polling. Static fixture implementations may
+return `ERROR_TARGET_NOT_FOUND` (`-32010`) immediately when no transition can
+materialize the target. `ERROR_WAIT_CONDITION_FAILED` (`-32040`) is reserved for
+a condition that remains unsatisfied through the deadline.
+
 ## Logs
 
 `logs` returns a bounded, redacted application log tail for the bound bridge
