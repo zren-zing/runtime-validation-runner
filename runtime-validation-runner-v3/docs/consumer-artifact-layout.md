@@ -59,6 +59,26 @@ Do not track:
 - generated traces unless explicitly sanitized
 - restricted evidence
 
+## Review promotion and canonical storage
+
+The `review` command changes the supplied scenario and locator files in place.
+It writes reviewed metadata but does not relocate files from `generated/` into
+the consumer's canonical directories. After the review gate passes:
+
+- store the reviewed scenario in `scenarios/`;
+- store the matching reviewed locator set in `locators/`;
+- when the repository already tracks sanitized per-scenario review traces,
+  store the exact successful trace referenced by `reviewStamp.traceHash` in
+  `traces/`;
+- keep live run results, feedback bundles, failure diagnoses, raw logs, and
+  restricted evidence in ignored build or evidence directories.
+
+`scenarios/` and `locators/` are canonical CI inputs. `generated/` is an
+authoring/export workspace and must not be the only location of a path reported
+as solidified. A fixture-reviewed canonical scenario may be tracked with
+`releaseReady: false`; release readiness still requires a matching successful
+live run.
+
 ## First-use configuration
 
 The skill performs a runtime configuration preflight before secret-backed or

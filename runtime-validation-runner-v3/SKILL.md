@@ -91,6 +91,42 @@ empty, malformed, or placeholders. Live `run` automatically enforces the same
 operation-specific preflight before constructing the bridge backend. `act
 --secret-ref` rejects missing or placeholder secret values before dispatch.
 
+## Live client and bridge lifecycle
+
+Live proof requires a Debug/test-build client with the RVR bridge enabled. The
+runner does not start the client implicitly. From the consuming repository
+root, load only the required local environment keys, set the bridge port and
+session, then launch the Debug executable:
+
+```powershell
+$envFile = Get-Content runtime-validation/.env
+$tokenLine = $envFile | Where-Object { $_ -match '^RVR_CURRENT_TOKEN=' } | Select-Object -First 1
+if ($null -eq $tokenLine) { throw 'RVR_CURRENT_TOKEN is missing from runtime-validation/.env' }
+$env:RVR_CURRENT_TOKEN = $tokenLine.Substring('RVR_CURRENT_TOKEN='.Length).Trim()
+$env:RVR_V3_BRIDGE_PORT = '28968'
+$env:RVR_V3_BRIDGE_SESSION_ID = 'rvr-v3-session'
+$client = Start-Process `
+  -FilePath "$PWD/out/build/ninja-debug/bin/UnifiedClientPro.exe" `
+  -WorkingDirectory "$PWD/out/build/ninja-debug/bin" `
+  -WindowStyle Normal -PassThru
+```
+
+Use `-WindowStyle Hidden` for unattended runs. Never print the token or put it
+in a command argument. Verify the loopback listener, perform one read-only
+`observe`, and only then run mutating live steps. If the bridge is unavailable,
+record a blocked live result; do not fall back to physical input or guessed
+locators. Always close the client after validation:
+
+```powershell
+if ($client -and (Get-Process -Id $client.Id -ErrorAction SilentlyContinue)) {
+  Stop-Process -Id $client.Id -Force
+}
+```
+
+When a reviewed scenario already exists under `scenarios/` and `locators/`,
+reuse those canonical files instead of re-authoring them. The login smoke path
+is already canonical; verify its live result rather than solidifying it again.
+
 Present one concise setup summary grouped by destination. The runtime config
 group includes `bridge.url`, `bridge.tokenEnv`, `bridge.bridgeSessionId`,
 `bridge.windowBinding`, `secrets.<name>.env`, `evidence.logs.rootEnv`, and log
@@ -155,6 +191,30 @@ Avoid endless exploration loops. Once a user goal has produced a repeatable
 draft path, either recommend solidification or report the specific blockers
 preventing solidification before doing more exploration.
 
+### Post-review consumer canonicalization
+
+`rvr-v3 review` promotes the supplied scenario and locator documents in place;
+it does not move files out of `generated/`. After review succeeds, complete the
+consumer-owned solidification step before reporting the path as solidified:
+
+1. Place the reviewed scenario under `<automation-root>/scenarios/`.
+2. Place the matching reviewed locator set under `<automation-root>/locators/`.
+3. When the consumer repository already tracks per-scenario sanitized review
+   traces, place the exact successful trace referenced by `reviewStamp.traceHash`
+   under `<automation-root>/traces/`. Never copy raw, restricted, or unsanitized
+   live evidence there.
+4. Keep live results, feedback bundles, diagnoses, and restricted evidence in
+   the ignored build/evidence area; they are proof records, not canonical CI
+   inputs.
+5. Verify the canonical scenario, locator, and tracked trace hashes before
+   reporting completion. Fixture-reviewed canonical scenarios remain
+   `releaseReady: false` until the same scenario and locator hashes pass live.
+
+Treat `scenarios/` and `locators/` as the consumer's canonical reusable inputs.
+Treat `generated/` as the authoring/export workspace even when `review` has
+written reviewed metadata into files there; do not leave reviewed files there
+as the only copy of a supposedly solidified path.
+
 For release readiness, first run reviewed scenarios in fixture mode for CI
 proof, then run the same reviewed scenario and current locator hashes against
 the live bridge:
@@ -217,6 +277,8 @@ runner artifacts and the user goal, not hidden expected answers.
 - `docs/bridge-contract.md`: read for bridge JSON-RPC, action/property
   allowlists, target identity, live action dispatch, evidence, and security
   boundaries.
+- `docs/fixture-contract.md`: read when authoring deterministic fixture
+  transitions, cross-target effects, or repeatable boolean toggle effects.
 - `docs/consumer-artifact-layout.md`: read when setting up or inspecting a
   consuming application's `runtime-validation/` directory.
 - `references/subagents/*.md`: read the specific role contract before
