@@ -55,6 +55,98 @@ def test_author_e2e_from_natural_language_to_generated_artifacts(tmp_path: Path)
     assert Path(result["reviewedRunResultPath"]).is_file()
 
 
+@pytest.mark.parametrize(
+    ("action", "role", "transition", "delta"),
+    (
+        ("rightClick", "button", "onRightClick", None),
+        ("doubleClick", "button", "onDoubleClick", None),
+        ("drag", "slider", "onDrag", (120, -4.5)),
+    ),
+)
+def test_author_e2e_solidifies_extended_pointer_actions(
+    tmp_path: Path,
+    action: str,
+    role: str,
+    transition: str,
+    delta: tuple[int | float, int | float] | None,
+) -> None:
+    root = tmp_path / "automation"
+    locators_payload_value = locators_payload()
+    locators_payload_value["locators"]["history.record"] = {
+        "bridge": {
+            "testId": "history.record",
+            "page": "page.login",
+            "role": role,
+            "review": {
+                "state": "reviewed",
+                "reviewer": "test",
+                "reviewStamp": {
+                    "reviewedAt": "2026-07-06T00:00:00Z",
+                    "hash": "locator-hash",
+                },
+            },
+        }
+    }
+    fixture_payload_value = fixture_payload()
+    fixture_payload_value["tree"]["elements"] = [
+        {
+            "testId": "history.record",
+            "role": role,
+            "name": "History record",
+            "page": "page.login",
+            "visible": True,
+            "enabled": True,
+            "checked": False,
+            "bounds": {"x": 10, "y": 20, "width": 200, "height": 30},
+            transition: {"properties": {"checked": True}},
+        }
+    ]
+    locators = write_yaml(root / "locators.yaml", locators_payload_value)
+    runtime = write_yaml(root / "runtime.yaml", runtime_payload())
+    fixture = write_json(root / "fixture.json", fixture_payload_value)
+    output_dir = root / "build" / "rvr-v3"
+    next_action: dict[str, object] = {
+        "status": "next-action",
+        "action": action,
+        "target": "history.record",
+        "reason": "Exercise the selected history record action.",
+        "postcondition": {
+            "target": "history.record",
+            "property": "checked",
+            "equals": True,
+        },
+    }
+    if delta is not None:
+        next_action["deltaX"], next_action["deltaY"] = delta
+    subagent = AutoSafetySubAgentIO([next_action, complete_payload()])
+
+    result = author(
+        automation_root=root,
+        goal=f"Exercise {action}",
+        locators=locators.relative_to(root),
+        runtime_config=runtime.relative_to(root),
+        fixture=fixture.relative_to(root),
+        output_dir=output_dir.relative_to(root),
+        generated_output_dir="generated",
+        subagent_io=subagent,
+    )
+
+    generated_step = read_yaml(Path(result["scenarioPath"]))["steps"][0]
+    reviewed_step = read_yaml(Path(result["reviewedScenarioPath"]))["steps"][0]
+    reviewed_run_root = output_dir / "reviewed-run"
+    reviewed_run_dir = next(path for path in reviewed_run_root.iterdir() if path.is_dir())
+    reviewed_trace_entry = read_json(reviewed_run_dir / "trace.json")["entries"][0]
+
+    assert generated_step["action"] == action
+    assert reviewed_step["action"] == action
+    assert reviewed_trace_entry["action"] == action
+    if delta is not None:
+        assert generated_step["deltaX"] == delta[0]
+        assert generated_step["deltaY"] == delta[1]
+        assert reviewed_trace_entry["deltaX"] == delta[0]
+        assert reviewed_trace_entry["deltaY"] == delta[1]
+
+
 def test_skill_runtime_adapter_contract_is_documented() -> None:
     skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
     command = (

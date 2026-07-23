@@ -13,6 +13,8 @@ from rvr_v3.cli import main
 from rvr_v3.jsonrpc import ERROR_SECURITY_DENIED, ERROR_TARGET_NOT_FOUND, make_error, make_success
 from rvr_v3.runner import (
     RunnerError,
+    _LIVE_PROPERTY_WAIT_INTERVAL_SECONDS,
+    _live_condition_timeout_seconds,
     _read_redacted_tail_lines,
     _redact_inline_secrets,
     _resolve_log_glob,
@@ -748,6 +750,123 @@ def test_run_can_write_live_success_record(
     assert result["locatorHash"] == _canonical_digest(locator_doc)
 
 
+@pytest.mark.parametrize(
+    ("action", "method", "property_name", "expected", "delta"),
+    (
+        ("rightClick", "rvr.rightClick", "text", "right-clicked", None),
+        ("doubleClick", "rvr.doubleClick", "text", "double-clicked", None),
+        ("drag", "rvr.drag", "value", "dragged", (120, -4.5)),
+    ),
+)
+def test_reviewed_live_run_dispatches_extended_pointer_action_with_feedback_and_hashes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    method: str,
+    property_name: str,
+    expected: str,
+    delta: tuple[int | float, int | float] | None,
+) -> None:
+    root = tmp_path / "automation"
+    locator_doc = locator_payload()
+    scenario_doc = reviewed_scenario(locator_doc)
+    step: dict[str, object] = {
+        "action": action,
+        "target": "login.username",
+        "postcondition": {
+            "target": "login.username",
+            "property": property_name,
+            "equals": expected,
+        },
+    }
+    if delta is not None:
+        step["deltaX"], step["deltaY"] = delta
+    scenario_doc["steps"] = [step]
+    stamp = scenario_doc["metadata"]["review"]["reviewStamp"]  # type: ignore[index]
+    stamp["scenarioHash"] = _canonical_digest(_scenario_hash_payload(scenario_doc))  # type: ignore[index]
+    scenario = write_yaml(root / "scenario.yaml", scenario_doc)
+    locators = write_yaml(root / "locators.yaml", locator_doc)
+    runtime = write_yaml(root / "runtime.yaml", runtime_payload())
+    output_dir = root / "build" / "rvr-v3"
+    server = FakeBridgeServer()
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+
+    assert main(
+        [
+            "run",
+            *live_options(root, output_dir),
+            "--scenario",
+            str(scenario.relative_to(root)),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--runtime-config",
+            str(runtime.relative_to(root)),
+            "--proof-mode",
+            "live",
+        ]
+    ) == 0
+
+    action_request = next(request for request in server.requests if request["method"] == method)
+    assert action_request["params"]["locator"]["testId"] == "login.username"
+    if delta is not None:
+        assert action_request["params"]["deltaX"] == delta[0]
+        assert action_request["params"]["deltaY"] == delta[1]
+    run_dir = latest_run(output_dir)
+    trace = read_json(run_dir / "trace.json")
+    feedback_path = f"sanitized/live-feedback/step-000-{action}.json"
+    assert trace["entries"][0]["evidencePaths"] == [feedback_path]  # type: ignore[index]
+    feedback = read_json(run_dir / feedback_path)
+    assert feedback["action"]["action"] == action  # type: ignore[index]
+    assert feedback["actionResult"]["currentPage"] == "page.login"  # type: ignore[index]
+    result = read_json(run_dir / "result.json")
+    assert result["executionStatus"] == "passed"
+    assert result["proofMode"] == "live"
+    assert result["releaseReady"] is True
+    assert result["scenarioHash"] == _canonical_digest(_scenario_hash_payload(scenario_doc))
+    assert result["locatorHash"] == _canonical_digest(locator_doc)
+
+
+def test_live_act_click_with_runtime_config_writes_feedback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, _scenario, locators, runtime, output_dir = arrange_root(tmp_path)
+    postcondition = write_json(
+        root / "postcondition.json",
+        {"target": "page.home", "property": "visible", "equals": True},
+    )
+    server = FakeBridgeServer()
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+
+    assert main(
+        [
+            "act",
+            *live_options(root, output_dir),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--target",
+            "login.submit",
+            "--action",
+            "click",
+            "--postcondition",
+            str(postcondition.relative_to(root)),
+            "--runtime-config",
+            str(runtime.relative_to(root)),
+        ]
+    ) == 0
+
+    run_dir = latest_run(output_dir)
+    trace = read_json(run_dir / "trace.json")
+    feedback_path = "sanitized/live-feedback/step-000-click.json"
+    assert trace["entries"][0]["evidencePaths"] == [feedback_path]  # type: ignore[index]
+    feedback = read_json(run_dir / feedback_path)
+    assert feedback["action"]["action"] == "click"  # type: ignore[index]
+    assert feedback["actionResult"]["currentPage"] == "page.home"  # type: ignore[index]
+    assert feedback["postActionState"]["currentPage"] == "page.home"  # type: ignore[index]
+
+
 def test_run_can_use_runtime_configured_live_bridge_and_env_file(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1395,6 +1514,14 @@ def test_log_read_error_does_not_expose_absolute_path(tmp_path: Path) -> None:
 
     assert unreadable_path.name in str(exc_info.value)
     assert str(unreadable_path.resolve()) not in str(exc_info.value)
+
+
+def test_live_condition_uses_fifteen_second_default_timeout() -> None:
+    assert _live_condition_timeout_seconds({}) == 15.0
+
+
+def test_live_property_wait_uses_half_second_poll_interval() -> None:
+    assert _LIVE_PROPERTY_WAIT_INTERVAL_SECONDS == 0.5
 
 
 def test_live_run_polls_properties_until_a_page_transition_postcondition_is_satisfied(

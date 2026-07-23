@@ -136,6 +136,103 @@ def test_scenario_explorer_wait_translates_to_act_plan() -> None:
     assert plan["requiredOptions"]["postcondition"] == payload["postcondition"]
 
 
+@pytest.mark.parametrize("action", ("rightClick", "doubleClick"))
+def test_scenario_explorer_pointer_action_translates_to_act_plan(action: str) -> None:
+    payload = {
+        "status": "next-action",
+        "action": action,
+        "target": "history.record",
+        "reason": "The history record is uniquely visible and enabled.",
+        "postcondition": {
+            "target": "history.record",
+            "property": "checked",
+            "equals": True,
+        },
+    }
+
+    plan = command_plan_from_subagent_output("scenario-explorer", payload)
+
+    assert plan["requiredOptions"] == {
+        "action": action,
+        "target": "history.record",
+        "postcondition": payload["postcondition"],
+    }
+
+
+def test_scenario_explorer_drag_translates_delta_to_act_plan() -> None:
+    payload = {
+        "status": "next-action",
+        "action": "drag",
+        "target": "playback.timeline",
+        "deltaX": 120,
+        "deltaY": -4.5,
+        "reason": "Move the playback timeline to the requested position.",
+        "postcondition": {
+            "target": "playback.timeline",
+            "property": "currentIndex",
+            "equals": 1,
+        },
+    }
+
+    plan = command_plan_from_subagent_output("scenario-explorer", payload)
+
+    assert plan["requiredOptions"] == {
+        "action": "drag",
+        "target": "playback.timeline",
+        "deltaX": 120,
+        "deltaY": -4.5,
+        "postcondition": payload["postcondition"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("delta_x", "delta_y", "message"),
+    (
+        (0, 0, "drag action requires a non-zero delta"),
+        (True, 1, "deltaX must be a finite number"),
+        (float("inf"), 1, "deltaX must be a finite number"),
+    ),
+)
+def test_scenario_explorer_drag_rejects_invalid_delta(
+    delta_x: object,
+    delta_y: object,
+    message: str,
+) -> None:
+    payload = {
+        "status": "next-action",
+        "action": "drag",
+        "target": "playback.timeline",
+        "deltaX": delta_x,
+        "deltaY": delta_y,
+        "reason": "Move the playback timeline.",
+        "postcondition": {
+            "target": "playback.timeline",
+            "property": "currentIndex",
+            "equals": 1,
+        },
+    }
+
+    with pytest.raises(ContractError, match=message):
+        validate_subagent_output("scenario-explorer", payload)
+
+
+def test_scenario_explorer_rejects_scenario_only_ensure_action() -> None:
+    payload = {
+        "status": "next-action",
+        "action": "ensure",
+        "target": "history.panel",
+        "reason": "Ensure the history panel is visible.",
+        "postcondition": {
+            "target": "history.panel",
+            "property": "visible",
+            "equals": True,
+        },
+    }
+
+    with pytest.raises(ContractError, match="Unsupported scenario-explorer action: ensure"):
+        validate_subagent_output("scenario-explorer", payload)
+
+
 def test_scenario_explorer_type_action_translates_value_to_act_plan() -> None:
     payload = {
         "status": "next-action",

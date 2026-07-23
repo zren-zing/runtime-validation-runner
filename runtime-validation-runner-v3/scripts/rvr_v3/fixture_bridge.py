@@ -37,6 +37,7 @@ TRANSITION_SETTABLE_PROPERTIES = {
     "visible",
 }
 _EFFECT_LOCATOR_FIELDS = {"testId", "objectName", "page", "role"}
+_TOGGLE_MARKER = "$toggle"
 _TRANSITION_KEYS = {"effects", "properties", "remove", "removed", "state"}
 _TRANSITION_EVENTS = {"onClick", "onDelete", "onDoubleClick", "onDrag", "onFocus", "onRightClick", "onSelect", "onToggle", "onType"}
 
@@ -387,7 +388,7 @@ class FixtureBridge:
 
         for effect in _sequence(transition.get("effects")):
             effect_target, properties = _validate_effect(effect, next_targets)
-            effect_target.update(deepcopy(properties))
+            _apply_effect_properties(effect_target, properties)
 
         self._state = next_state
         self._targets = next_targets
@@ -441,7 +442,22 @@ def _validate_effect(effect: Any, targets: list[dict[str, Any]]) -> tuple[dict[s
             "Fixture effect target is ambiguous",
             {"matches": [str(match.get("testId", "")) for match in matches]},
         )
+    _validate_toggle_effect_properties(matches[0], properties)
     return matches[0], properties
+
+
+def _validate_toggle_effect_properties(target: dict[str, Any], properties: dict[str, Any]) -> None:
+    for name, value in properties.items():
+        if value == _TOGGLE_MARKER and not isinstance(target.get(name), bool):
+            raise JsonRpcError(
+                ERROR_INVALID_REQUEST,
+                f"Fixture effect toggle requires boolean target property: {name}",
+            )
+
+
+def _apply_effect_properties(target: dict[str, Any], properties: dict[str, Any]) -> None:
+    for name, value in properties.items():
+        target[name] = not target[name] if value == _TOGGLE_MARKER else deepcopy(value)
 
 
 def _matches_fixture_locator(target: dict[str, Any], locator: dict[str, Any]) -> bool:

@@ -102,6 +102,13 @@ locators:
 ## Rules
 
 - Scenario steps use logical targets, not raw object paths or coordinates.
+- `rightClick`, `doubleClick`, and `drag` are mutating scenario actions and
+  always require postconditions. In a reviewed scenario they additionally
+  require reviewed locators. Generated authoring drafts may reference generated
+  locator candidates, but remain unreviewed and cannot bypass promotion gates.
+  A `drag` step must declare finite numeric `deltaX` and `deltaY` fields with at
+  least one non-zero component; a zero vector is invalid rather than a
+  successful no-op.
 - Use an explicit `wait` step when the next action depends on a child control
   becoming actionable after a parent surface is shown. The wait target must be
   the child control and must assert an allowlisted property such as `visible`

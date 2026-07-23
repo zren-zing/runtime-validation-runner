@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -11,7 +12,16 @@ from rvr_v3.models import LocatorSet, RuntimeConfig, Scenario
 
 
 API_VERSION = "runtime-validation-runner-v3/v1"
-MUTATING_ACTIONS = {"click", "delete_if_exists", "select", "toggle", "type"}
+MUTATING_ACTIONS = {
+    "click",
+    "delete_if_exists",
+    "doubleClick",
+    "drag",
+    "rightClick",
+    "select",
+    "toggle",
+    "type",
+}
 DESTRUCTIVE_ACTIONS = {"delete_if_exists"}
 INPUT_LIKE_ROLES = {"combobox", "input", "password", "searchbox", "textbox"}
 _ENV_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -70,6 +80,7 @@ def validate_documents(
             errors.append(f"Step {index} target {target} is not defined in locators")
         _validate_step_postcondition(index, step, locator_map, errors)
         _validate_ensure_step(index, step, locator_map, errors)
+        _validate_drag_step(index, step, errors)
         _validate_sensitive_step(index, step, locator_map, runtime_secrets, errors)
         if (
             scenario_review_state == "reviewed"
@@ -625,6 +636,25 @@ def _validate_ensure_step(
         errors.append(f"Step {index} ensure whenFalse target {target} is not defined in locators")
 
 
+def _validate_drag_step(index: int, step: dict[str, Any], errors: list[str]) -> None:
+    """Reject malformed or no-op drag vectors before deterministic execution."""
+
+    if step.get("action") != "drag":
+        return
+    if "deltaX" not in step or "deltaY" not in step:
+        errors.append(f"Step {index} drag requires deltaX and deltaY")
+        return
+    deltas: list[int | float] = []
+    for key in ("deltaX", "deltaY"):
+        value = step[key]
+        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+            errors.append(f"Step {index} drag {key} must be a finite number")
+            return
+        deltas.append(value)
+    if deltas == [0, 0]:
+        errors.append(f"Step {index} drag requires a non-zero delta")
+
+
 def _validate_condition_mapping(
     condition: dict[str, Any],
     label: str,
@@ -670,7 +700,10 @@ def _action_needs_target(action: str) -> bool:
         "assert_not_exists",
         "click",
         "delete_if_exists",
+        "doubleClick",
+        "drag",
         "focus",
+        "rightClick",
         "select",
         "toggle",
         "type",

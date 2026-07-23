@@ -45,6 +45,12 @@ fixture target without relying on current visibility or current page.
 `checked`, `currentIndex`, and `rowCount`. Effects cannot set text, values,
 bounds, methods, nested objects, or arbitrary fields.
 
+For boolean properties, an effect may use the fixture-private value
+`"$toggle"` to invert the target's current value on each action. The target
+property must already be a boolean; otherwise fixture construction fails before
+any action can run. This supports repeatable start/stop controls without
+changing the live bridge contract.
+
 All transition effects are resolved and validated before the fixture state is
 committed. A malformed, missing, or ambiguous effect fails the action without
 changing state, tree, or the recorded action list.

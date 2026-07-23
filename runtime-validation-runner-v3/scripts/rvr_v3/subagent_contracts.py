@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -7,7 +8,17 @@ from typing import Any
 API_VERSION = "runtime-validation-runner-v3/v1"
 SHA256_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 EXTENSION_FIELDS = {"metadata"}
-SUPPORTED_SCENARIO_ACTIONS = {"click", "focus", "select", "toggle", "type", "wait"}
+SUPPORTED_SCENARIO_ACTIONS = {
+    "click",
+    "doubleClick",
+    "drag",
+    "focus",
+    "rightClick",
+    "select",
+    "toggle",
+    "type",
+    "wait",
+}
 VALUE_ACTIONS = {"select", "type"}
 _SENSITIVE_TARGET_PARTS = ("password", "pin", "secret", "token")
 
@@ -62,6 +73,9 @@ def _validate_scenario_explorer(payload: dict[str, object]) -> None:
         if action in VALUE_ACTIONS:
             allowed.add("value")
             _validate_value_action_payload(action, target, payload)
+        elif action == "drag":
+            allowed.update({"deltaX", "deltaY"})
+            _validate_drag_payload(payload)
     elif status == "observe-required":
         allowed.update({"neededEvidence"})
         _required_string(payload, "reason")
@@ -162,6 +176,9 @@ def _scenario_explorer_plan(payload: dict[str, object]) -> dict[str, object]:
         }
         if payload["action"] in VALUE_ACTIONS:
             required_options["value"] = payload["value"]
+        elif payload["action"] == "drag":
+            required_options["deltaX"] = payload["deltaX"]
+            required_options["deltaY"] = payload["deltaY"]
         return {
             "status": "ready",
             "command": "act",
@@ -229,6 +246,24 @@ def _validate_value_action_payload(action: str, target: str, payload: dict[str, 
             raise ContractError("type action value must use secretRef for sensitive targets")
         return
     raise ContractError("type action value must be a non-empty string or value.secretRef")
+
+
+def _validate_drag_payload(payload: dict[str, object]) -> None:
+    """Validate a drag vector before converting it into an act plan."""
+
+    delta_x = _required_finite_number(payload, "deltaX")
+    delta_y = _required_finite_number(payload, "deltaY")
+    if delta_x == 0 and delta_y == 0:
+        raise ContractError("drag action requires a non-zero delta")
+
+
+def _required_finite_number(payload: dict[str, object], key: str) -> int | float:
+    if key not in payload:
+        raise ContractError(f"Missing required field: {key}")
+    value = payload[key]
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        raise ContractError(f"{key} must be a finite number")
+    return value
 
 
 def _looks_sensitive_target(target: str) -> bool:

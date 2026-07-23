@@ -345,6 +345,42 @@ def test_fixture_click_applies_declared_cross_target_effect() -> None:
     assert bridge.property_for_assertion({"testId": "login.pin", "page": "login"}, "visible") is False
 
 
+def test_fixture_click_toggles_declared_cross_target_boolean_effect() -> None:
+    payload = fixture_payload()
+    payload["targets"][2]["visible"] = False
+    payload["targets"][1]["onClick"] = {
+        "effects": [
+            {
+                "target": {"testId": "login.pin", "role": "input", "page": "login"},
+                "set": {"visible": "$toggle"},
+            }
+        ]
+    }
+    bridge = FixtureBridge(payload)
+
+    bridge.click({"testId": "login.submit", "page": "login"})
+    assert bridge.property_for_assertion({"testId": "login.pin", "page": "login"}, "visible") is True
+
+    bridge.click({"testId": "login.submit", "page": "login"})
+    assert bridge.property_for_assertion({"testId": "login.pin", "page": "login"}, "visible") is False
+
+
+def test_fixture_effect_toggle_rejects_non_boolean_target_property() -> None:
+    payload = fixture_payload()
+    payload["targets"][2]["currentIndex"] = 0
+    payload["targets"][1]["onClick"] = {
+        "effects": [
+            {
+                "target": {"testId": "login.pin", "role": "input", "page": "login"},
+                "set": {"currentIndex": "$toggle"},
+            }
+        ]
+    }
+
+    with pytest.raises(JsonRpcError, match="toggle requires boolean target property"):
+        FixtureBridge(payload)
+
+
 def test_fixture_effect_target_is_validated_before_actions() -> None:
     payload = fixture_payload()
     payload["targets"][1]["onClick"] = {

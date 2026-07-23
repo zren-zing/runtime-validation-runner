@@ -122,6 +122,27 @@ def test_prove_locators_rejects_duplicate_visible_targets(tmp_path: Path) -> Non
     assert not (output_dir / "uniqueness-proof.json").exists()
 
 
+def test_prove_locators_counts_unique_hidden_assertion_target(tmp_path: Path) -> None:
+    hidden_target = target_payload("login.username")
+    hidden_target["visible"] = False
+    root, scenario, locators, fixture = arrange_uniqueness_root(
+        tmp_path,
+        fixture_doc=fixture_payload(targets=[hidden_target]),
+    )
+
+    prove_locators(
+        automation_root=root,
+        scenario=scenario,
+        locators=locators,
+        fixture=fixture,
+        output_dir=root / "review",
+    )
+
+    assert read_json(root / "review" / "uniqueness-proof.json")["targets"] == [
+        {"target": "login.username", "candidateCount": 1}
+    ]
+
+
 def test_prove_locators_rejects_missing_target(tmp_path: Path) -> None:
     root, scenario, locators, fixture = arrange_uniqueness_root(
         tmp_path,

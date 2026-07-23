@@ -96,7 +96,6 @@ def _candidate_count(fixture: dict[str, Any], locator: dict[str, Any]) -> int:
         1
         for target in _sequence(fixture.get("targets"))
         if isinstance(target, dict)
-        and target.get("visible", True) is True
         and _target_matches(target, locator, current_page)
     )
 

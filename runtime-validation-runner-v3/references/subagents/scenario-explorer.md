@@ -38,13 +38,17 @@ expected answers.
 
 The SubAgent may:
 
-- Propose exactly one next action from the runner allowlist.
+- Propose exactly one next action from the runner allowlist: `click`,
+  `rightClick`, `doubleClick`, `drag`, `toggle`, `focus`, `type`, `select`, or
+  `wait`.
 - Propose `wait` when the next child control must become visible or enabled
   after a parent surface has appeared; its postcondition is the wait condition.
 - Propose a bridge target by logical locator key.
 - For `type`, provide either a non-secret string `value` or
   `value.secretRef`; sensitive targets must use `secretRef`.
 - For `select`, provide a non-secret string `value`.
+- For `drag`, provide finite numeric `deltaX` and `deltaY` fields. At least one
+  delta must be non-zero.
 - Propose a required postcondition.
 - Return `blocked` when the next action is ambiguous or unsafe.
 - Recommend `observe` when current state is stale or insufficient.
@@ -136,8 +140,8 @@ For a completed exploration:
 
 ## Command Plan Mapping
 
-- `next-action` maps to `rvr-v3 act` with `action`, `target`,
-  value options when present, and `postcondition`.
+- `next-action` maps to `rvr-v3 act` with `action`, `target`, value or drag
+  delta options when present, and `postcondition`.
 - `observe-required` maps to `rvr-v3 observe`.
 - `complete` maps to `rvr-v3 export`; include `trace` when known.
 - `blocked` does not map to a runner command.

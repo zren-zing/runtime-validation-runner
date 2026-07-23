@@ -92,6 +92,9 @@ def author(
     entries: list[dict[str, Any]] = []
     transcript: list[dict[str, object]] = []
     last_observation: dict[str, Any] | None = None
+    # Keep one fixture session across author iterations so transition effects
+    # remain visible to the next explicit wait/action gate.
+    fixture_backend = runner._load_fixture_backend(automation_root, fixture)
 
     for iteration in range(1, max_iterations + 1):
         try:
@@ -99,6 +102,7 @@ def author(
                 automation_root=automation_root,
                 fixture=fixture,
                 output_root=output_root,
+                backend=fixture_backend,
             )
         except Exception as error:
             _raise_with_diagnosis(
@@ -143,6 +147,7 @@ def author(
                     output_root=output_root,
                     entries=entries,
                     options=_mapping(plan.get("requiredOptions")),
+                    backend=fixture_backend,
                 )
             except Exception as error:
                 _raise_with_diagnosis(
@@ -266,6 +271,7 @@ def _execute_action(
     output_root: Path,
     entries: list[dict[str, Any]],
     options: dict[str, Any],
+    backend: Any,
 ) -> None:
     action = _required_option(options, "action")
     target = _required_option(options, "target")
@@ -294,9 +300,12 @@ def _execute_action(
             else None,
             value=_action_value(options),
             secret_ref=secret_ref,
+            delta_x=options.get("deltaX", 0),
+            delta_y=options.get("deltaY", 0),
             runtime_config=Path(runtime_config).relative_to(Path(automation_root).resolve())
             if secret_ref is not None and Path(runtime_config).is_absolute()
             else runtime_config if secret_ref is not None else None,
+            backend=backend,
         )
     except Exception as error:
         raise WorkflowError(f"Runner act gate failed: {error}", status=getattr(error, "status", 1)) from error
@@ -332,6 +341,7 @@ def _execute_action(
             automation_root=automation_root,
             fixture=fixture,
             output_root=output_root,
+            backend=backend,
         )
     )
 
@@ -782,6 +792,7 @@ def _runner_observe(
     automation_root: str | Path,
     fixture: str | Path,
     output_root: Path,
+    backend: Any | None = None,
 ) -> dict[str, Any]:
     observe_dir = output_root / ".author-observe" / f"observe-{uuid.uuid4().hex}"
     try:
@@ -789,6 +800,7 @@ def _runner_observe(
             automation_root=automation_root,
             fixture=fixture,
             output_dir=observe_dir.relative_to(Path(automation_root).resolve()),
+            backend=backend,
         )
         summary_path = result.get("summaryPath")
         if not isinstance(summary_path, str):

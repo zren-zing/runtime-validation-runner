@@ -349,8 +349,8 @@ def test_author_reobserves_after_action(tmp_path: Path) -> None:
     trace = read_json(latest_run(output_dir) / "trace.json")
     observe_entries = [entry for entry in trace["entries"] if entry["action"] == "observe"]
     assert len(observe_entries) == 2
-    assert "focusedTarget" not in observe_entries[-1]["state"]
-    assert "focused" not in json.dumps(observe_entries[-1]["state"])
+    assert observe_entries[-1]["state"]["focusedTarget"] == "login.username"
+    assert "focused" in json.dumps(observe_entries[-1]["state"])
 
 
 def test_author_exports_when_subagent_reports_complete_with_trace(tmp_path: Path) -> None:

@@ -451,11 +451,12 @@ def test_reviewed_mutating_scenario_cannot_use_generated_locator(tmp_path: Path)
         validate_documents(scenario, locators, runtime_config)
 
 
-@pytest.mark.parametrize("action", ("toggle", "select"))
-def test_reviewed_mutating_scenario_toggle_select_cannot_use_generated_locator(
+@pytest.mark.parametrize("action", ("toggle", "select", "rightClick", "doubleClick", "drag"))
+def test_reviewed_mutating_scenario_cannot_use_generated_locator(
     tmp_path: Path,
     action: str,
 ) -> None:
+    drag_delta = "\n    deltaX: 1\n    deltaY: 0" if action == "drag" else ""
     scenario, locators, runtime_config = validation_docs(
         tmp_path,
         scenario_review="""
@@ -464,10 +465,9 @@ def test_reviewed_mutating_scenario_toggle_select_cannot_use_generated_locator(
     reviewStamp:
       reviewedAt: "2026-07-06T00:00:00Z"
       hash: scenario-hash
-""",
-        steps=f"""
+""", steps=f"""
   - action: {action}
-    target: login.pin
+    target: login.pin{drag_delta}
 """,
         pin_review="""
         state: generated
@@ -479,6 +479,49 @@ def test_reviewed_mutating_scenario_toggle_select_cannot_use_generated_locator(
 
     with pytest.raises(ValidationError, match="Reviewed mutating step 0 target login.pin requires reviewed locator"):
         validate_documents(scenario, locators, runtime_config)
+
+
+@pytest.mark.parametrize(
+    ("delta_lines", "message"),
+    (
+        ("    deltaX: 0\n    deltaY: 0", "drag requires a non-zero delta"),
+        ("    deltaX: true\n    deltaY: 1", "drag deltaX must be a finite number"),
+        ("    deltaX: .inf\n    deltaY: 1", "drag deltaX must be a finite number"),
+        ("    deltaX: 1", "drag requires deltaX and deltaY"),
+    ),
+)
+def test_drag_step_rejects_invalid_delta(
+    tmp_path: Path,
+    delta_lines: str,
+    message: str,
+) -> None:
+    scenario, locators, runtime_config = validation_docs(
+        tmp_path,
+        steps=f"""
+  - action: drag
+    target: login.pin
+{delta_lines}
+""",
+    )
+
+    with pytest.raises(ValidationError, match=message):
+        validate_documents(scenario, locators, runtime_config)
+
+
+def test_drag_step_accepts_non_zero_finite_delta(tmp_path: Path) -> None:
+    scenario, locators, runtime_config = validation_docs(
+        tmp_path,
+        steps="""
+  - action: drag
+    target: login.pin
+    deltaX: 120
+    deltaY: -4.5
+""",
+    )
+
+    result = validate_documents(scenario, locators, runtime_config)
+
+    assert result.ok is True
 
 
 def test_write_scenario_requires_test_data_ownership(tmp_path: Path) -> None:

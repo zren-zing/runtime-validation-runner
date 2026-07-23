@@ -134,6 +134,42 @@ deterministic authoring and CI lane and always writes `releaseReady: false`.
 Live bridge mode connects through the token-protected loopback bridge and is
 the only runner proof mode that may write `releaseReady: true`.
 
+## Starting and stopping a live client
+
+The runner does not launch the Qt client. Live validation must use a Debug or
+test build compiled with `RVR_V3_TEST_BRIDGE_ENABLED`; release builds must not
+expose the bridge. From the repository root:
+
+```powershell
+$envFile = Get-Content runtime-validation/.env
+$tokenLine = $envFile | Where-Object { $_ -match '^RVR_CURRENT_TOKEN=' } | Select-Object -First 1
+if ($null -eq $tokenLine) { throw 'RVR_CURRENT_TOKEN is missing from runtime-validation/.env' }
+$env:RVR_CURRENT_TOKEN = $tokenLine.Substring('RVR_CURRENT_TOKEN='.Length).Trim()
+$env:RVR_V3_BRIDGE_PORT = '28968'
+$env:RVR_V3_BRIDGE_SESSION_ID = 'rvr-v3-session'
+$client = Start-Process `
+  -FilePath "$PWD/out/build/ninja-debug/bin/UnifiedClientPro.exe" `
+  -WorkingDirectory "$PWD/out/build/ninja-debug/bin" `
+  -WindowStyle Normal -PassThru
+```
+
+For unattended execution use `-WindowStyle Hidden`. Keep the token in the
+process environment only; never echo it or pass it on the command line. Before
+any mutation, run a read-only `observe` against the same loopback port. If it
+cannot connect, mark live validation blocked and preserve the failure result;
+do not use desktop-wide input or guess a locator. Close the client after the
+run, even on failure:
+
+```powershell
+if ($client -and (Get-Process -Id $client.Id -ErrorAction SilentlyContinue)) {
+  Stop-Process -Id $client.Id -Force
+}
+```
+
+If canonical reviewed scenario/locator files already exist, reuse them. The
+login smoke scenario is an existing canonical path; verify its live result,
+not re-author or re-solidify it.
+
 For `run`, live bridge options may be preconfigured in runtime config:
 
 ```yaml
@@ -178,10 +214,18 @@ Responsibilities:
 multi-step scenarios.
 
 Supported actions are `click`, `rightClick`, `doubleClick`, `drag`, `toggle`,
-`focus`, `type`, and `select`. `type` and `select` require value input through
-`--value`; `type` may use `--secret-ref <NAME>` with `--runtime-config` so the
-runner resolves the value from the configured environment secret while traces
-record only the `secretRef` and redacted marker.
+`focus`, `type`, `select`, and `wait`. `type` and `select` require value input
+through `--value`; `type` may use `--secret-ref <NAME>` with `--runtime-config`
+so the runner resolves the value from the configured environment secret while
+traces record only the `secretRef` and redacted marker. `drag` requires finite
+`--delta-x` and `--delta-y` values with at least one non-zero component. `wait`
+is read-only condition polling and requires `--postcondition <json-file>`;
+`--postcondition` accepts a JSON file path, not inline JSON. The scenario-only
+`ensure` control-flow action is rejected by `act`.
+
+Live `act` accepts `--runtime-config` for every supported action so configured
+redacted log and bridge feedback can be collected. `--value` and
+`--secret-ref` remain limited to `type`/`select` value input as described above.
 
 ## bootstrap-locators
 
@@ -287,14 +331,14 @@ Responsibilities:
   so it can wait for a child control that appears after a preceding action.
 - For live bridge proof, poll through short `rvr.property` requests rather
   than a single blocking bridge wait request. This returns control to the Qt
-  GUI event loop between polls while retaining the runner's 3-second wait
+  GUI event loop between polls while retaining the runner's 15-second wait
   bound and the first matching observation as the postcondition evidence.
 - A live `visible: false` condition treats an absent target as not visible;
   missing targets remain unresolved for every other property or expected value.
 - A wait condition or postcondition may declare an integer `timeoutMs` from
   `1` to `30000` when a documented external boundary, such as first-frame
   rendering, requires a condition-specific budget. This does not change the
-  default 3-second bound for other conditions.
+  default 15-second bound for other conditions.
 - Support constrained `ensure` steps for idempotent toggle-style navigation:
   the runner skips an already-satisfied condition, or performs the declared
   `whenFalse` click and verifies the condition as its postcondition.
@@ -337,7 +381,8 @@ Responsibilities:
 
 - Load the current scenario, locators, and bridge fixture.
 - Resolve every scenario-referenced target through `locators[target].bridge`.
-- Count visible candidates in the fixture current-page scope.
+- Count structural candidates in the fixture current-page scope, including
+  targets currently hidden when the scenario asserts `visible: false`.
 - Fail before writing proof artifacts when a required target is missing or
   ambiguous.
 - Write `uniqueness-proof.json` with current scenario and locator hashes.
@@ -421,6 +466,13 @@ Responsibilities:
 `review` is the only command that may promote generated artifacts to reviewed
 state. Manual YAML edits to `review.state` should fail validation unless the
 expected review metadata and deterministic evidence are present.
+
+`review` updates the supplied scenario and locator files in place; it does not
+move them into consumer-owned canonical directories. After a successful review,
+the operator must place the reviewed scenario in `scenarios/`, the reviewed
+locator set in `locators/`, and—when required by the consumer repository's
+existing policy—the exact sanitized successful review trace in `traces/`.
+Generated authoring files alone are not a complete consumer solidification.
 
 ## Common Options
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import asyncio
 import json
+import math
 import os
 import re
 import sys
@@ -30,14 +31,15 @@ from rvr_v3.validation import ValidationError, _canonical_digest, _scenario_hash
 
 VALUE_ACTIONS = {"select", "type"}
 MUTATING_ACTIONS = {"click", "doubleClick", "drag", "rightClick", "select", "toggle", "type"}
-SUPPORTED_ACTIONS = {*MUTATING_ACTIONS, "focus", "wait", "ensure"}
-SCENARIO_ACTIONS = {*SUPPORTED_ACTIONS, "wait"}
+ACT_ACTIONS = {*MUTATING_ACTIONS, "focus", "wait"}
+SUPPORTED_ACTIONS = ACT_ACTIONS
+SCENARIO_ACTIONS = {*ACT_ACTIONS, "ensure"}
 _SENSITIVE_KEY_PARTS = ("password", "pin", "secret", "token", "api_key", "apikey")
 _SENSITIVE_VALUE_CONTEXT_FIELDS = {"actual", "expected", "value", "text", "input"}
 _BRIDGE_POLICY_KEYS = {"review", "sensitive"}
 _CLEANUP_SUCCESS_ALIAS_KEYS = ("notFoundOk", "notFoundIsSuccess", "reportsNotFoundAsSuccess")
-_LIVE_PROPERTY_WAIT_TIMEOUT_SECONDS = 3.0
-_LIVE_PROPERTY_WAIT_INTERVAL_SECONDS = 0.05
+_LIVE_PROPERTY_WAIT_TIMEOUT_SECONDS = 15.0
+_LIVE_PROPERTY_WAIT_INTERVAL_SECONDS = 0.5
 _MAX_LIVE_PROPERTY_WAIT_TIMEOUT_MS = 30_000
 _OBSERVED_STATE_PROPERTY_KEYS = {
     "bounds",
@@ -239,15 +241,19 @@ def observe(
     bridge_session_id: str | None = None,
     window_binding: str | None = None,
     output_dir: str | Path,
+    backend: Any | None = None,
 ) -> dict[str, Any]:
-    backend, proof_mode = _create_backend(
-        automation_root=automation_root,
-        fixture=fixture,
-        bridge_url=bridge_url,
-        token_env=token_env,
-        bridge_session_id=bridge_session_id,
-        window_binding=window_binding,
-    )
+    if backend is None:
+        backend, proof_mode = _create_backend(
+            automation_root=automation_root,
+            fixture=fixture,
+            bridge_url=bridge_url,
+            token_env=token_env,
+            bridge_session_id=bridge_session_id,
+            window_binding=window_binding,
+        )
+    else:
+        proof_mode = "fixture" if isinstance(backend, FixtureBridge) else "live"
     state = backend.state()
     tree = backend.tree()
     bundle = _create_bundle(automation_root, output_dir)
@@ -284,15 +290,27 @@ def act(
     value: str | None = None,
     secret_ref: str | None = None,
     runtime_config: str | Path | None = None,
+    backend: Any | None = None,
 ) -> dict[str, Any]:
+    if action == "ensure":
+        raise RunnerError("Action ensure is scenario-only and cannot be used by act", status=2)
     if action not in SUPPORTED_ACTIONS:
         raise JsonRpcError(
             ERROR_INVALID_REQUEST,
             f"Unsupported action: {action}",
             {"action": action},
         )
+    if action == "drag":
+        _validate_drag_delta(delta_x, delta_y)
     if (action in MUTATING_ACTIONS or action == "wait") and not postcondition:
         raise RunnerError("Mutating actions require --postcondition", status=2)
+    if fixture is not None and runtime_config is not None and action not in VALUE_ACTIONS:
+        raise RunnerError("--runtime-config for non-value actions requires live act", status=2)
+    runtime_config_doc: dict[str, Any] = {}
+    if runtime_config is not None:
+        loaded_runtime_config = load_runtime_config(automation_root, runtime_config)
+        _load_runtime_env_file(automation_root, loaded_runtime_config.raw)
+        runtime_config_doc = loaded_runtime_config.raw
     resolved_value = _resolve_value_action_input(
         automation_root=automation_root,
         action=action,
@@ -308,7 +326,7 @@ def act(
     if fixture is None:
         require_live_run_config(
             automation_root=automation_root,
-            runtime_config={},
+            runtime_config=runtime_config_doc,
             runtime_config_path=runtime_config or "config/runtime.yaml",
             scenario={},
             bridge_url=bridge_url,
@@ -316,15 +334,22 @@ def act(
             bridge_session_id=bridge_session_id,
             window_binding=window_binding,
         )
-    backend, proof_mode = _create_backend(
-        automation_root=automation_root,
-        fixture=fixture,
-        bridge_url=bridge_url,
-        token_env=token_env,
-        bridge_session_id=bridge_session_id,
-        window_binding=window_binding,
-    )
+    if backend is None:
+        backend, proof_mode = _create_backend(
+            automation_root=automation_root,
+            fixture=fixture,
+            bridge_url=bridge_url,
+            token_env=token_env,
+            bridge_session_id=bridge_session_id,
+            window_binding=window_binding,
+        )
+        _preflight_configured_log_sources(automation_root, runtime_config_doc)
+    else:
+        proof_mode = "fixture" if isinstance(backend, FixtureBridge) else "live"
+    action_start = len(backend.actions)
 
+    action_result: Any = None
+    action_entry: dict[str, Any] | None = None
     if action == "wait":
         if condition is None:
             raise RunnerError("Wait action requires --postcondition", status=2)
@@ -334,7 +359,7 @@ def act(
             backend.wait(condition)
     else:
         backend.find(locator)
-        _dispatch(
+        action_result = _dispatch(
             backend,
             action,
             locator,
@@ -344,6 +369,8 @@ def act(
             secret=resolved_value["secret"],
             secret_ref=resolved_value["secret_ref"],
         )
+        if backend.actions:
+            action_entry = backend.actions[-1]
     if condition is not None and action != "wait":
         if isinstance(backend, BridgeBackend):
             _verify_postcondition(backend, {}, condition, backend.actions)
@@ -351,25 +378,45 @@ def act(
             backend.wait(condition)
 
     bundle = _create_bundle(automation_root, output_dir)
+    feedback_paths: list[Path] = []
+    if isinstance(backend, BridgeBackend) and action in MUTATING_ACTIONS and action_entry is not None:
+        relative_path = _live_feedback_relative_path(0, action)
+        action_entry["evidencePaths"] = [
+            *list(action_entry.get("evidencePaths", [])),
+            f"sanitized/{relative_path.as_posix()}",
+        ]
+        feedback_paths.append(
+            bundle.write_sanitized_artifact(
+                relative_path,
+                _live_feedback_payload(
+                    automation_root=automation_root,
+                    backend=backend,
+                    runtime_config=runtime_config_doc,
+                    action_entry=action_entry,
+                    action_result=action_result,
+                    step={"action": action, "target": target, "postcondition": condition},
+                ),
+            )
+        )
     state_path = bundle.write_sanitized_artifact("state.json", _sanitize(backend.state()))
-    digest = _sha256_file(state_path)
+    artifact_hashes = {path: _sha256_file(path) for path in [state_path, *feedback_paths]}
     write_trace(
         bundle.trace_path,
         run_id=bundle.run_id,
         scenario_id="act",
         status="passed",
         proof_mode=proof_mode,
-        entries=backend.actions,
-        artifact_hashes={state_path: digest},
+        entries=backend.actions[action_start:],
+        artifact_hashes=artifact_hashes,
         evidence_root=bundle.root,
     )
     bundle.write_summary(
         scenario_id="act",
         status="passed",
         proof_mode=proof_mode,
-        sanitized_artifacts=[state_path],
+        sanitized_artifacts=[state_path, *feedback_paths],
         restricted_artifacts=[],
-        artifact_hashes={state_path: digest},
+        artifact_hashes=artifact_hashes,
     )
     return {"runId": bundle.run_id, "tracePath": str(bundle.trace_path)}
 
@@ -687,6 +734,16 @@ def _dispatch(
         raise JsonRpcError(ERROR_INVALID_REQUEST, f"Unsupported action: {action}", {"action": action})
 
 
+def _validate_drag_delta(delta_x: Any, delta_y: Any) -> None:
+    """Reject non-finite and no-op drag vectors before backend dispatch."""
+
+    for key, value in (("deltaX", delta_x), ("deltaY", delta_y)):
+        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+            raise RunnerError(f"Action drag {key} must be a finite number", status=2)
+    if delta_x == 0 and delta_y == 0:
+        raise RunnerError("Action drag requires a non-zero delta", status=2)
+
+
 def _resolve_value_action_input(
     *,
     automation_root: str | Path,
@@ -696,8 +753,8 @@ def _resolve_value_action_input(
     runtime_config: str | Path | None,
 ) -> dict[str, Any]:
     if action not in VALUE_ACTIONS:
-        if value is not None or secret_ref is not None or runtime_config is not None:
-            raise RunnerError("--value, --secret-ref, and --runtime-config apply only to type/select actions", status=2)
+        if value is not None or secret_ref is not None:
+            raise RunnerError("--value and --secret-ref apply only to type/select actions", status=2)
         return {"value": None, "secret": False, "secret_ref": None}
     if value is not None and secret_ref is not None:
         raise RunnerError("--value and --secret-ref are mutually exclusive", status=2)
@@ -830,6 +887,10 @@ def _validate_executable_step(step: dict[str, Any]) -> None:
         raise RunnerError("Mutating actions require postcondition", status=2)
     if action in VALUE_ACTIONS and "value" not in step:
         raise RunnerError(f"Action {action} requires value", status=2)
+    if action == "drag":
+        if "deltaX" not in step or "deltaY" not in step:
+            raise RunnerError("Action drag requires deltaX and deltaY", status=2)
+        _validate_drag_delta(step["deltaX"], step["deltaY"])
 
 
 def _execute_scenario_step(
@@ -878,6 +939,8 @@ def _execute_scenario_step(
             backend,
             action,
             locator,
+            delta_x=step.get("deltaX", 0),
+            delta_y=step.get("deltaY", 0),
             value=resolved_value["value"],
             secret=resolved_value["secret"],
             secret_ref=resolved_value["secret_ref"],

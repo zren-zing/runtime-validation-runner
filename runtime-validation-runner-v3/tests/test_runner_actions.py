@@ -8,6 +8,7 @@ import yaml
 
 from rvr_v3.cli import build_parser
 from rvr_v3.cli import main
+from rvr_v3.runner import RunnerError, act
 
 
 def read_json(path: Path) -> dict[str, object]:
@@ -212,6 +213,8 @@ def run_act(
     value: str | None = None,
     secret_ref: str | None = None,
     runtime_config: Path | None = None,
+    delta_x: int | float | None = None,
+    delta_y: int | float | None = None,
 ) -> int:
     args = [
         "act",
@@ -236,6 +239,10 @@ def run_act(
         args.extend(["--secret-ref", secret_ref])
     if runtime_config is not None:
         args.extend(["--runtime-config", str(runtime_config.relative_to(root))])
+    if delta_x is not None:
+        args.extend(["--delta-x", str(delta_x)])
+    if delta_y is not None:
+        args.extend(["--delta-y", str(delta_y)])
     return main(args)
 
 
@@ -630,6 +637,33 @@ def test_act_rejects_secret_ref_without_runtime_config(tmp_path: Path) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("value", "secret_ref"),
+    (("unexpected", None), (None, "LOGIN_PASSWORD")),
+)
+def test_act_rejects_value_inputs_for_click(
+    tmp_path: Path,
+    value: str | None,
+    secret_ref: str | None,
+) -> None:
+    root, fixture, locators, postcondition = arrange_root(tmp_path)
+
+    assert (
+        run_act(
+            root,
+            locators,
+            fixture,
+            root / "build" / "rvr-v3",
+            target="login.submit",
+            action="click",
+            value=value,
+            secret_ref=secret_ref,
+            postcondition=postcondition,
+        )
+        == 2
+    )
+
+
 def test_act_requires_postcondition_for_mutating_action(tmp_path: Path) -> None:
     root, fixture, locators, _postcondition = arrange_root(tmp_path)
 
@@ -644,6 +678,80 @@ def test_act_requires_postcondition_for_mutating_action(tmp_path: Path) -> None:
         )
         == 2
     )
+
+
+def test_act_rejects_scenario_only_ensure_before_dispatch(tmp_path: Path) -> None:
+    root, fixture, locators, postcondition = arrange_root(tmp_path)
+    output_dir = root / "build" / "rvr-v3"
+
+    assert (
+        run_act(
+            root,
+            locators,
+            fixture,
+            output_dir,
+            target="login.submit",
+            action="ensure",
+            postcondition=postcondition,
+        )
+        == 2
+    )
+    assert not output_dir.exists()
+
+
+def test_act_rejects_zero_delta_drag_before_dispatch(tmp_path: Path) -> None:
+    root, fixture, locators, postcondition = arrange_root(tmp_path)
+    output_dir = root / "build" / "rvr-v3"
+
+    assert (
+        run_act(
+            root,
+            locators,
+            fixture,
+            output_dir,
+            target="login.submit",
+            action="drag",
+            postcondition=postcondition,
+            delta_x=0,
+            delta_y=0,
+        )
+        == 2
+    )
+    assert not output_dir.exists()
+
+
+@pytest.mark.parametrize(
+    ("delta_x", "delta_y", "field"),
+    (
+        (True, 1, "deltaX"),
+        (1, float("nan"), "deltaY"),
+        (float("inf"), 1, "deltaX"),
+        (1, float("-inf"), "deltaY"),
+    ),
+)
+def test_direct_act_rejects_non_finite_or_boolean_drag_delta(
+    tmp_path: Path,
+    delta_x: object,
+    delta_y: object,
+    field: str,
+) -> None:
+    root, fixture, locators, postcondition = arrange_root(tmp_path)
+    output_dir = root / "build" / "rvr-v3"
+
+    with pytest.raises(RunnerError, match=f"Action drag {field} must be a finite number"):
+        act(
+            automation_root=root,
+            locators=locators.relative_to(root),
+            target="login.submit",
+            action="drag",
+            fixture=fixture.relative_to(root),
+            output_dir=output_dir.relative_to(root),
+            postcondition=postcondition.relative_to(root),
+            delta_x=delta_x,
+            delta_y=delta_y,
+        )
+
+    assert not output_dir.exists()
 
 
 def test_act_fails_when_postcondition_fails(tmp_path: Path) -> None:

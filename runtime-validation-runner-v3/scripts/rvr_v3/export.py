@@ -25,9 +25,20 @@ _ACTION_KEYS_TO_PRESERVE = (
     "writes",
     "match",
     "notFoundOk",
+    "deltaX",
+    "deltaY",
     "postcondition",
 )
-_AUTHORING_ACTIONS = {"click", "focus", "select", "toggle", "type"}
+_AUTHORING_ACTIONS = {
+    "click",
+    "doubleClick",
+    "drag",
+    "focus",
+    "rightClick",
+    "select",
+    "toggle",
+    "type",
+}
 _LOCATOR_CONTEXT_KEYS = ("role", "page", "name")
 
 

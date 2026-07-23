@@ -212,6 +212,7 @@ Allowed default properties:
 - `currentIndex`
 - `rowCount`
 - `bounds`
+- `focused`
 
 Password, token, account, and secure-edit values must not be returned.
 
