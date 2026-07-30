@@ -202,6 +202,25 @@ def test_skill_defines_first_use_runtime_configuration_preflight() -> None:
     assert "Live `run` automatically enforces the same operation-specific preflight" in normalized_skill_text
 
 
+def test_live_lifecycle_uses_the_runtime_configured_token_environment_name() -> None:
+    documents = {
+        "SKILL.md": SKILL.read_text(encoding="utf-8"),
+        "docs/runner-cli.md": RUNNER_CLI.read_text(encoding="utf-8"),
+    }
+    required_fragments = (
+        "$tokenEnv = '<bridge.tokenEnv from config/runtime.yaml>'",
+        "$token = $envValues[$tokenEnv]",
+        "$managedEnvNames = @($tokenEnv, 'RVR_V3_BRIDGE_PORT', 'RVR_V3_BRIDGE_SESSION_ID')",
+        'Set-Item -LiteralPath "Env:$tokenEnv" -Value $token',
+        "--token-env $tokenEnv",
+    )
+
+    for path, text in documents.items():
+        for fragment in required_fragments:
+            assert fragment in text, f"{path} is missing {fragment!r}"
+        assert "'Env:RVR_V3_BRIDGE_TOKEN'" not in text, f"{path} hard-codes the token env name"
+
+
 def test_subagent_contracts_are_consumed_by_workflow_tests() -> None:
     workflow_tests = [
         ROOT / "tests" / "test_author_e2e.py",

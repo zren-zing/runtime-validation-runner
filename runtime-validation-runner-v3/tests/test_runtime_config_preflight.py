@@ -46,6 +46,21 @@ def test_config_init_materializes_runtime_files(
     }
 
 
+def test_config_init_materializes_canonical_bridge_port_defaults(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = tmp_path / "runtime-validation"
+
+    assert main(["config", "--automation-root", str(root), "--init", "--json"]) == 0
+    capsys.readouterr()
+
+    env_text = (root / ".env").read_text(encoding="utf-8")
+    runtime_text = (root / "config/runtime.yaml").read_text(encoding="utf-8")
+    assert "RVR_V3_BRIDGE_PORT=28967" in env_text
+    assert "url: ws://127.0.0.1:28967" in runtime_text
+
+
 def test_config_init_is_idempotent_and_does_not_overwrite_files(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],

@@ -7,7 +7,7 @@ metadata:
 envFile: .env
 
 bridge:
-  url: ws://127.0.0.1:17345
+  url: ws://127.0.0.1:28967
   tokenEnv: RVR_V3_BRIDGE_TOKEN
   bridgeSessionId: <bridge-session-id>
   windowBinding: <window-binding>

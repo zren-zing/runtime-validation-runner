@@ -94,34 +94,102 @@ operation-specific preflight before constructing the bridge backend. `act
 ## Live client and bridge lifecycle
 
 Live proof requires a Debug/test-build client with the RVR bridge enabled. The
-runner does not start the client implicitly. From the consuming repository
-root, load only the required local environment keys, set the bridge port and
-session, then launch the Debug executable:
+runner does not start the client implicitly. Run the entire lifecycle below in
+one long-lived, controlled PowerShell session. Never start the client in a
+short-lived shell and invoke the runner from another shell: that can reclaim
+the client or leave the runner bound to a different bridge port.
+
+`RVR_V3_BRIDGE_PORT` is optional in the consumer `.env`; when it is absent or
+empty, use the default `28967`. Reject a non-numeric or out-of-range value
+before starting the client. The parsed port is the only value used for both the
+client environment and `--bridge-url`. Replace the marked executable, scenario,
+locator, binding, and installed-skill paths, but do not put tokens or other
+secrets in the command line or output.
 
 ```powershell
-$envFile = Get-Content runtime-validation/.env
-$tokenLine = $envFile | Where-Object { $_ -match '^RVR_CURRENT_TOKEN=' } | Select-Object -First 1
-if ($null -eq $tokenLine) { throw 'RVR_CURRENT_TOKEN is missing from runtime-validation/.env' }
-$env:RVR_CURRENT_TOKEN = $tokenLine.Substring('RVR_CURRENT_TOKEN='.Length).Trim()
-$env:RVR_V3_BRIDGE_PORT = '28968'
-$env:RVR_V3_BRIDGE_SESSION_ID = 'rvr-v3-session'
-$client = Start-Process `
-  -FilePath "$PWD/out/build/ninja-debug/bin/UnifiedClientPro.exe" `
-  -WorkingDirectory "$PWD/out/build/ninja-debug/bin" `
-  -WindowStyle Normal -PassThru
-```
+$automationRoot = Join-Path $PWD 'runtime-validation'
+$rvrScript = '<path-to-runtime-validation-runner-v3>\scripts\rvr_v3.py'
+$clientPath = Join-Path $PWD 'out/build/ninja-debug/bin/UnifiedClientPro.exe'
+$clientWorkingDirectory = Split-Path -Parent $clientPath
+$scenarioPath = Join-Path $automationRoot 'scenarios/<reviewed-scenario>.yaml'
+$locatorPath = Join-Path $automationRoot 'locators/<reviewed-locators>.yaml'
+$outputDir = Join-Path $automationRoot 'build/rvr-v3/live-session'
+$bridgeSessionId = 'rvr-v3-session'
+$windowBinding = 'main-window'
+$tokenEnv = '<bridge.tokenEnv from config/runtime.yaml>'
+$managedEnvNames = @($tokenEnv, 'RVR_V3_BRIDGE_PORT', 'RVR_V3_BRIDGE_SESSION_ID')
+$priorEnv = @{}
+$client = $null
 
-Use `-WindowStyle Hidden` for unattended runs. Never print the token or put it
-in a command argument. Verify the loopback listener, perform one read-only
-`observe`, and only then run mutating live steps. If the bridge is unavailable,
-record a blocked live result; do not fall back to physical input or guessed
-locators. Always close the client after validation:
+try {
+  if (-not (Test-Path -LiteralPath $rvrScript -PathType Leaf)) { throw 'RVR v3 runner script was not found.' }
+  if (-not (Test-Path -LiteralPath $clientPath -PathType Leaf)) { throw 'Requested Debug/test client executable was not found.' }
+  $envPath = Join-Path $automationRoot '.env'
+  if (-not (Test-Path -LiteralPath $envPath -PathType Leaf)) { throw 'Consumer .env was not found.' }
 
-```powershell
-if ($client -and (Get-Process -Id $client.Id -ErrorAction SilentlyContinue)) {
-  Stop-Process -Id $client.Id -Force
+  # Read only key/value records; never echo local values or evaluate .env as PowerShell.
+  $envValues = @{}
+  foreach ($rawLine in [System.IO.File]::ReadLines($envPath)) {
+    $line = $rawLine.Trim()
+    if ([string]::IsNullOrWhiteSpace($line) -or $line.StartsWith('#')) { continue }
+    $separator = $line.IndexOf('=')
+    if ($separator -gt 0) {
+      $envValues[$line.Substring(0, $separator).Trim()] = $line.Substring($separator + 1).Trim()
+    }
+  }
+  if ([string]::IsNullOrWhiteSpace($tokenEnv) -or $tokenEnv -match '^<.*>$') { throw 'Set $tokenEnv to bridge.tokenEnv from config/runtime.yaml.' }
+  $token = $envValues[$tokenEnv]
+  if ([string]::IsNullOrWhiteSpace($token)) { throw 'Configured bridge token environment is absent or empty in consumer .env.' }
+  $portText = if ($envValues.ContainsKey('RVR_V3_BRIDGE_PORT') -and -not [string]::IsNullOrWhiteSpace($envValues['RVR_V3_BRIDGE_PORT'])) { $envValues['RVR_V3_BRIDGE_PORT'] } else { '28967' }
+  [int]$bridgePort = 0
+  if (-not [int]::TryParse($portText, [ref]$bridgePort) -or $bridgePort -lt 1 -or $bridgePort -gt 65535) {
+    throw 'RVR_V3_BRIDGE_PORT must be an integer from 1 through 65535.'
+  }
+  $bridgeUrl = "ws://127.0.0.1:$bridgePort"
+
+  foreach ($name in $managedEnvNames) { $priorEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+  Set-Item -LiteralPath "Env:$tokenEnv" -Value $token
+  Set-Item -LiteralPath 'Env:RVR_V3_BRIDGE_PORT' -Value $bridgePort
+  Set-Item -LiteralPath 'Env:RVR_V3_BRIDGE_SESSION_ID' -Value $bridgeSessionId
+  & python $rvrScript config --automation-root $automationRoot --runtime-config config/runtime.yaml --json
+  if ($LASTEXITCODE -ne 0) { throw 'RVR runtime configuration preflight failed.' }
+
+  $expectedClientPath = [System.IO.Path]::GetFullPath($clientPath)
+  $client = Start-Process -FilePath $expectedClientPath -WorkingDirectory $clientWorkingDirectory -WindowStyle Normal -PassThru
+  $deadline = [DateTime]::UtcNow.AddSeconds(30)
+  do {
+    $listener = Get-NetTCPConnection -State Listen -LocalPort $bridgePort -ErrorAction SilentlyContinue |
+      Where-Object { $_.OwningProcess -eq $client.Id -and $_.LocalAddress -in @('127.0.0.1', '::1') } |
+      Select-Object -First 1
+    if ($listener) { break }
+    Start-Sleep -Milliseconds 250
+  } while ([DateTime]::UtcNow -lt $deadline)
+  if (-not $listener) { throw 'The started client did not expose the expected loopback bridge listener in time.' }
+
+  # Observe is read-only and must pass before the scenario can mutate client state.
+  & python $rvrScript observe --automation-root $automationRoot --output-dir $outputDir --bridge-url $bridgeUrl --token-env $tokenEnv --bridge-session-id $bridgeSessionId --window-binding $windowBinding --json
+  if ($LASTEXITCODE -ne 0) { throw 'Read-only bridge observe failed; live scenario was not started.' }
+  & python $rvrScript run --automation-root $automationRoot --scenario $scenarioPath --locators $locatorPath --runtime-config config/runtime.yaml --bridge-url $bridgeUrl --token-env $tokenEnv --bridge-session-id $bridgeSessionId --window-binding $windowBinding --proof-mode live --output-dir $outputDir --json
+  if ($LASTEXITCODE -ne 0) { throw 'Live scenario failed; inspect the runner evidence and diagnosis artifacts.' }
+}
+finally {
+  # Only close the exact process started above after validating both PID and executable path.
+  if ($client -and (Get-Process -Id $client.Id -ErrorAction SilentlyContinue)) {
+    $runningClient = Get-Process -Id $client.Id -ErrorAction SilentlyContinue
+    if ($runningClient -and [System.IO.Path]::GetFullPath($runningClient.Path) -eq $expectedClientPath) {
+      Stop-Process -Id $client.Id -Force
+    }
+  }
+  foreach ($name in $managedEnvNames) {
+    if ($null -eq $priorEnv[$name]) { Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue }
+    else { Set-Item -LiteralPath "Env:$name" -Value $priorEnv[$name] }
+  }
 }
 ```
+
+Use `-WindowStyle Hidden` only for unattended runs. If the bridge is unavailable,
+record a blocked live result; do not fall back to physical input or guessed
+locators.
 
 When a reviewed scenario already exists under `scenarios/` and `locators/`,
 reuse those canonical files instead of re-authoring them. The login smoke path
