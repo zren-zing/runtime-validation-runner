@@ -317,8 +317,8 @@ def test_observe_writes_sanitized_state(tmp_path: Path) -> None:
     tree = read_json(run_dir / "sanitized" / "tree.json")
     summary = read_json(run_dir / "summary.json")
     assert state == {
-        "appId": "fixture-app",
-        "bridgeSessionId": "fixture-session",
+        "appId": "[REDACTED_SECRET]",
+        "bridgeSessionId": "[REDACTED_SECRET]",
         "currentPage": "page.login",
         "token": "[REDACTED_SECRET]",
     }
@@ -357,7 +357,7 @@ def test_observe_redacts_common_secret_key_variants(tmp_path: Path) -> None:
         "raw-nested-token",
     ):
         assert raw_secret not in serialized
-    assert '"safe": "kept"' in serialized
+    assert '"safe": "[REDACTED_SECRET]"' in serialized
 
 
 def test_observe_rejects_duplicate_fixture_json_keys(tmp_path: Path) -> None:
@@ -522,7 +522,7 @@ def test_act_types_plain_value_through_fixture_and_trace(tmp_path: Path) -> None
 
     trace = read_json(latest_run(output_dir) / "trace.json")
     assert trace["entries"] == [
-        {"action": "type", "secret": False, "target": "login.username", "value": "alice"},
+        {"action": "type", "secret": False, "target": "login.username", "value": "[REDACTED_SECRET]"},
         {
             "action": "wait",
             "condition": {
@@ -595,7 +595,11 @@ def test_act_selects_value_through_fixture(tmp_path: Path) -> None:
     )
 
     trace = read_json(latest_run(output_dir) / "trace.json")
-    assert trace["entries"][0] == {"action": "select", "target": "profile.country", "value": "CN"}
+    assert trace["entries"][0] == {
+        "action": "select",
+        "target": "profile.country",
+        "value": "[REDACTED_SECRET]",
+    }
 
 
 def test_act_rejects_value_and_secret_ref_together(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

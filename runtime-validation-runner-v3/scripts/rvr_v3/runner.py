@@ -24,6 +24,7 @@ from rvr_v3.runtime_config_preflight import (
     require_live_run_config,
     require_secret_ref,
 )
+from rvr_v3.sanitizer import redact_inline_text, sanitize_artifact
 from rvr_v3.trace import REDACTED_SECRET_MARKER, write_trace
 from rvr_v3.test_data import GeneratedDataError, create_generated_test_data, expand_test_data_templates
 from rvr_v3.validation import ValidationError, _canonical_digest, _scenario_hash_payload, validate_documents
@@ -35,7 +36,6 @@ ACT_ACTIONS = {*MUTATING_ACTIONS, "focus", "wait"}
 SUPPORTED_ACTIONS = ACT_ACTIONS
 SCENARIO_ACTIONS = {*ACT_ACTIONS, "ensure"}
 _SENSITIVE_KEY_PARTS = ("password", "pin", "secret", "token", "api_key", "apikey")
-_SENSITIVE_VALUE_CONTEXT_FIELDS = {"actual", "expected", "value", "text", "input"}
 _BRIDGE_POLICY_KEYS = {"review", "sensitive"}
 _CLEANUP_SUCCESS_ALIAS_KEYS = ("notFoundOk", "notFoundIsSuccess", "reportsNotFoundAsSuccess")
 _LIVE_PROPERTY_WAIT_TIMEOUT_SECONDS = 15.0
@@ -59,16 +59,6 @@ _DEFAULT_LOG_TAIL_LINES = 200
 _MAX_LOG_TAIL_LINES = 5000
 _MAX_LOG_TAIL_BYTES = 1024 * 1024
 _MAX_LOG_SOURCE_FILES = 100
-_INLINE_BEARER_PATTERN = re.compile(
-    r"(?i)\b(authorization\b\s*[\"']?\s*[:=]\s*[\"']?\s*bearer\s+)"
-    r"([^\s,;}\"']+)"
-)
-_INLINE_SECRET_PATTERN = re.compile(
-    r"(?i)(?P<prefix>\b(?:password|passphrase|token|access[_-]?token|"
-    r"refresh[_-]?token|id[_-]?token|secret|api[_-]?key|apikey|pin)"
-    r"\b\s*[\"']?\s*[:=]\s*)"
-    r"(?P<value>\"[^\"]*\"|'[^']*'|[^\s,;}\]]+)"
-)
 _DETERMINISTIC_FIXTURE_PLANS: dict[str, dict[str, Any]] = {
     "focus username": {
         "goal": "focus username",
@@ -1067,7 +1057,7 @@ def _live_feedback_payload(
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "action": _sanitize_log_payload(action_entry),
-        "actionResult": _sanitize_log_payload(action_result),
+        "actionResult": _sanitize_log_payload(action_result, field_name="actionResult"),
         "postActionState": _sanitize_log_payload(backend.state()),
         "postActionTree": _sanitize_log_payload(backend.tree()),
     }
@@ -1298,9 +1288,10 @@ def _read_redacted_tail_lines(path: Path, tail_lines: int) -> list[str]:
     return [_redact_inline_secrets(line) for line in lines[-tail_lines:]]
 
 
-def _sanitize_log_payload(value: Any) -> Any:
-    sanitized = _sanitize(value, redact_common_fields=True)
-    return _redact_inline_secret_values(sanitized)
+def _sanitize_log_payload(value: Any, *, field_name: str = "") -> Any:
+    if not field_name:
+        return sanitize_artifact(value, redact_common_fields=True)
+    return sanitize_artifact({field_name: value}, redact_common_fields=True)[field_name]
 
 
 def _redact_inline_secret_values(value: Any) -> Any:
@@ -1314,23 +1305,7 @@ def _redact_inline_secret_values(value: Any) -> Any:
 
 
 def _redact_inline_secrets(value: str) -> str:
-    bearer_redacted = _INLINE_BEARER_PATTERN.sub(
-        lambda match: f"{match.group(1)}{REDACTED_SECRET_MARKER}",
-        value,
-    )
-
-    def replace_secret(match: re.Match[str]) -> str:
-        raw_value = match.group("value")
-        quote = (
-            raw_value[0]
-            if len(raw_value) >= 2
-            and raw_value[0] == raw_value[-1]
-            and raw_value[0] in {"'", '"'}
-            else ""
-        )
-        return f"{match.group('prefix')}{quote}{REDACTED_SECRET_MARKER}{quote}"
-
-    return _INLINE_SECRET_PATTERN.sub(replace_secret, bearer_redacted)
+    return redact_inline_text(value)
 
 
 def _relative_to_root(automation_root: str | Path, path: Path) -> str:
@@ -1874,31 +1849,8 @@ def _sanitize(
     field_name: str = "",
     redact_common_fields: bool = False,
 ) -> Any:
-    if isinstance(value, dict):
-        return {
-            str(key): _sanitize(
-                item,
-                field_name=str(key),
-                redact_common_fields=redact_common_fields,
-            )
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [
-            _sanitize(
-                item,
-                field_name=field_name,
-                redact_common_fields=redact_common_fields,
-            )
-            for item in value
-        ]
-
-    normalized = _normalize_field_name(field_name)
-    if _is_sensitive_field(field_name) or (
-        redact_common_fields and normalized in _SENSITIVE_VALUE_CONTEXT_FIELDS
-    ):
-        return REDACTED_SECRET_MARKER
-    return value
+    del field_name
+    return sanitize_artifact(value, redact_common_fields=redact_common_fields)
 
 
 def _is_sensitive_field(field_name: str) -> bool:

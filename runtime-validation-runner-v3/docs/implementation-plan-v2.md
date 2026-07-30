@@ -911,6 +911,19 @@ responses, closes transports after each call, and maps JSON-RPC error responses
 to stable `JsonRpcError` instances. Final verification passed with 65 tests in
 `tests/test_jsonrpc_and_fixture_bridge.py`.
 
+Task 10 sanitizer hardening note: any restricted live evidence bundle created
+before the shared schema-aware sanitizer is permanently non-canonical. It must
+never be reviewed, exported, or used as release evidence. Generate a new live
+run with the current runner before considering sanitized evidence canonical;
+restricted artifacts remain local-only and are never promotion inputs.
+
+Task 10 final evidence note: canonical and consumer-mirror verification passed
+the sanitizer regression suite and the full runner suite (488 passed; two
+Windows symlink-permission skips). This establishes implementation and mirror
+parity only. No readable restricted live bundle was available for this repair,
+so it does not establish live acceptance or release proof; that proof requires
+a newly generated live run with the current runner.
+
 ## Task 11: Release Gate And Fixture/Live Split
 
 **Files:**

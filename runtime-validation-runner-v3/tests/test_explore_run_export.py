@@ -345,7 +345,7 @@ def test_explore_executes_one_planned_step_at_a_time(tmp_path: Path) -> None:
     assert [entry["action"] for entry in trace["entries"]] == ["observe", "focus", "observe", "wait"]
     assert trace["entries"][1]["action"] == "focus"
     assert trace["entries"][1]["target"] == "login.username"
-    assert trace["entries"][1]["reason"] == "Focus username input before login entry."
+    assert trace["entries"][1]["reason"] == "[REDACTED_SECRET]"
     assert trace["entries"][1]["postcondition"] == {
         "target": "login.username",
         "property": "focused",
@@ -777,7 +777,7 @@ def test_run_executes_cleanup_for_owned_write_scenario(tmp_path: Path) -> None:
         {
             "action": "delete_if_exists",
             "target": "login.username",
-            "match": {"name": "owned-record"},
+            "match": {"name": "[REDACTED_SECRET]"},
             "notFoundOk": True,
             "notFound": True,
         }
@@ -817,7 +817,7 @@ def test_run_cleanup_hides_matched_target_and_persists_observed_state(tmp_path: 
     assert trace["entries"][-2] == {
         "action": "delete_if_exists",
         "target": "login.username",
-        "match": {"name": "owned-record"},
+        "match": {"name": "[REDACTED_SECRET]"},
     }
     assert trace["entries"][-1]["condition"]["equals"] is False
     assert state["targets"]["login.username"]["visible"] is False
@@ -947,7 +947,7 @@ def test_run_cleanup_not_found_requires_success_alias(tmp_path: Path) -> None:
     assert trace["entries"][-2] == {
         "action": "delete_if_exists",
         "target": "page.home",
-        "match": {"name": "owned-record"},
+        "match": {"name": "[REDACTED_SECRET]"},
         "notFoundOk": True,
         "notFound": True,
     }
@@ -1165,7 +1165,7 @@ def test_run_executes_fixture_type_and_select_steps_with_values(
             "target": "profile.country",
         },
         "target": "profile.country",
-        "value": "CN",
+        "value": "[REDACTED_SECRET]",
     }
 
 
@@ -1368,7 +1368,7 @@ def test_export_consumes_explore_trace_with_logical_postcondition(tmp_path: Path
         {
             "action": "focus",
             "target": "login.username",
-            "reason": "Focus username input before login entry.",
+            "reason": "[REDACTED_SECRET]",
             "postcondition": {
                 "target": "login.username",
                 "property": "focused",

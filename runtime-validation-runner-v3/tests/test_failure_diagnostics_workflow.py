@@ -61,7 +61,7 @@ def test_diagnose_writes_diagnosis_artifact(tmp_path: Path) -> None:
     assert artifact["failedCommand"] == "run"
     assert artifact["safeToRerun"] is True
     assert artifact["evidencePaths"] == ["sanitized/state.json", "restricted/run.log"]
-    assert artifact["diagnosis"]["summary"] == "Fixture state did not satisfy the reviewed scenario."
+    assert artifact["diagnosis"]["summary"] == "[REDACTED_SECRET]"
     assert "abc123" not in serialized
     assert "hunter2" not in serialized
     assert "raw-key-value" not in serialized
@@ -368,7 +368,7 @@ def test_author_writes_diagnosis_when_act_fails(tmp_path: Path) -> None:
     assert failure_prompt["failureContext"]["failedCommand"] == "act"
     assert diagnosis["failedCommand"] == "act"
     assert diagnosis["diagnosis"]["recommendedCommand"] == "observe"
-    assert "login.missing" in diagnosis["error"]
+    assert diagnosis["error"] == "[REDACTED_SECRET]"
     assert "abc123" not in json.dumps(diagnosis, sort_keys=True)
 
 

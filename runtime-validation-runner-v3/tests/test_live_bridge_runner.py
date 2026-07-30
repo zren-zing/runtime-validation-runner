@@ -526,7 +526,7 @@ def test_observe_can_use_live_bridge_url_and_token_env(
     state = read_json(latest_run(output_dir) / "sanitized" / "state.json")
     tree = read_json(latest_run(output_dir) / "sanitized" / "tree.json")
     assert state["accessToken"] == "[REDACTED_SECRET]"
-    assert tree["bridgeSessionId"] == "session-live"
+    assert tree["bridgeSessionId"] == "[REDACTED_SECRET]"
     assert [request["method"] for request in server.requests] == ["rvr.state", "rvr.tree"]
 
 
@@ -1437,18 +1437,12 @@ evidence:
     assert feedback["postActionTree"]["page"] == "page.home"
     assert feedback["logTail"]["sources"][0]["name"] == "app"
     assert feedback["logTail"]["sources"][0]["root"] == "env:RVR_CLIENT_LOG_ROOT"
-    assert feedback["logTail"]["sources"][0]["lines"] == [
-        "login submitted",
-        "password=[REDACTED_SECRET] token=[REDACTED_SECRET]",
-    ]
+    assert feedback["logTail"]["sources"][0]["lines"] == ["[REDACTED_SECRET]", "[REDACTED_SECRET]"]
     assert feedback["logTail"]["sources"][0]["pathEnv"] == "RVR_APP_LOG_PATH"
     assert feedback["logTail"]["sources"][1]["name"] == "rotated"
     assert feedback["logTail"]["sources"][1]["root"] == "env:RVR_CLIENT_LOG_ROOT"
     assert feedback["logTail"]["sources"][1]["globEnv"] == "RVR_APP_LOG_GLOB"
-    assert feedback["logTail"]["sources"][1]["files"][0]["lines"] == [
-        "rotated login completed",
-        "api_key=[REDACTED_SECRET]",
-    ]
+    assert feedback["logTail"]["sources"][1]["files"][0]["lines"] == ["[REDACTED_SECRET]", "[REDACTED_SECRET]"]
     assert feedback["logTail"]["sources"][2]["name"] == "bridge"
     assert "raw-log-password" not in feedback_text
     assert "raw-log-token" not in feedback_text

@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import json
-import re
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 from rvr_v3.loader import LoadError
+from rvr_v3.sanitizer import sanitize_artifact
 from rvr_v3.subagent_contracts import ContractError, validate_subagent_output
-from rvr_v3.trace import REDACTED_SECRET_MARKER
 
 
 API_VERSION = "runtime-validation-runner-v3/v1"
@@ -34,7 +33,10 @@ def write_diagnosis(
     context = _validate_failure_context(failure_context)
     destination = _resolve_path_under_root(automation_root, output_dir)
     failed_command = str(context["failedCommand"])
-    evidence_paths = list(context.get("evidencePaths", []))
+    evidence_paths = sanitize_artifact(
+        {"evidencePaths": list(context.get("evidencePaths", []))},
+        redact_common_fields=True,
+    )["evidencePaths"]
     report = _sanitize(deepcopy(subagent_report))
     safe_to_rerun = bool(context.get("safeToRerun", report.get("safeToRerun")))
 
@@ -99,25 +101,5 @@ def _atomic_write_json(path: Path, payload: dict[str, object]) -> None:
 
 
 def _sanitize(value: Any, *, field_name: str = "") -> Any:
-    if isinstance(value, dict):
-        return {str(key): _sanitize(item, field_name=str(key)) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_sanitize(item, field_name=field_name) for item in value]
-    if _is_sensitive_field(field_name):
-        return REDACTED_SECRET_MARKER
-    if isinstance(value, str):
-        return _redact_free_text(value)
-    return value
-
-
-def _is_sensitive_field(field_name: str) -> bool:
-    normalized = field_name.replace("-", "_").lower()
-    return any(part in normalized for part in ("password", "secret", "token", "key", "api_key", "apikey"))
-
-
-def _redact_free_text(value: str) -> str:
-    return re.sub(
-        r"(?i)\b(password|token|secret|api[_ -]?key|apikey|key)(\s*[:=]\s*|\s+)\S+",
-        lambda match: f"{match.group(1)}{match.group(2)}{REDACTED_SECRET_MARKER}",
-        value,
-    )
+    del field_name
+    return sanitize_artifact(value, redact_common_fields=True)

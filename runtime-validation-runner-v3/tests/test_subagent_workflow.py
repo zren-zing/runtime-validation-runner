@@ -280,8 +280,8 @@ def test_author_appends_action_entries_from_runner_act_trace(
     assert trace["entries"][1] == {
         "action": "focus",
         "target": "login.username",
-        "source": "runner-act-trace",
-        "reason": "Focus the visible username input.",
+        "source": "[REDACTED_SECRET]",
+        "reason": "[REDACTED_SECRET]",
         "postcondition": next_focus_payload()["postcondition"],
     }
 

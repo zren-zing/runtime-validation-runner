@@ -5,6 +5,7 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from rvr_v3.sanitizer import sanitize_artifact
 
 API_VERSION = "runtime-validation-runner-v3/v1"
 REDACTED_SECRET_MARKER = "[REDACTED_SECRET]"
@@ -46,7 +47,10 @@ def read_trace(path: str | Path) -> dict[str, Any]:
 
 
 def _redact_entry(entry: dict[str, Any]) -> dict[str, Any]:
-    return _redact_value(deepcopy(entry), secret_context=entry.get("secret") is True)
+    return sanitize_artifact(
+        _redact_value(deepcopy(entry), secret_context=entry.get("secret") is True),
+        redact_common_fields=True,
+    )
 
 
 def _artifact_hash_refs(

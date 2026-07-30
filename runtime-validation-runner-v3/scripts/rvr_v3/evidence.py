@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from rvr_v3.sanitizer import sanitize_artifact
 from rvr_v3.trace import API_VERSION
 
 
@@ -86,7 +87,7 @@ class EvidenceBundle:
         return summary
 
     def write_sanitized_artifact(self, relative_path: str | Path, content: Any) -> Path:
-        return self._write_artifact(self.sanitized_dir, relative_path, content)
+        return self._write_artifact(self.sanitized_dir, relative_path, sanitize_artifact(content, redact_common_fields=True))
 
     def write_restricted_artifact(self, relative_path: str | Path, content: Any) -> Path:
         return self._write_artifact(self.restricted_dir, relative_path, content)
