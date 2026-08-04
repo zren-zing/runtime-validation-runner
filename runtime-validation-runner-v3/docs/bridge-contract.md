@@ -30,6 +30,7 @@ type
 focus
 select
 toggle
+keyChord
 wait
 screenshot
 logs
@@ -230,8 +231,9 @@ Minimum action set:
 - `select`
 - `toggle`
 - `focus`
+- `keyChord` (targetless live direct action)
 
-Every action must prove:
+Every target-bound action must prove:
 
 - target exists uniquely
 - target is on the expected page
@@ -276,6 +278,14 @@ target center to a caller-provided delta in the same bound window. For `type`, a
 implementation may focus the target and synthesize `QKeyEvent` input into the
 bound window when direct value assignment would skip validators or QML change
 signals.
+
+`keyChord` accepts a canonical `key` string and a unique `modifiers` array
+containing only `Ctrl`, `Alt`, `Shift`, or `Meta`. It does not resolve an action
+target. The bridge must validate the canonical key against the consuming
+application's physical-keyboard vocabulary, reject malformed input or a missing
+bound `QQuickWindow`, send press/release only to that bound window, and return
+`dispatchMode: qt-bound-window-key-event` with the normal session/window binding
+evidence. It must never fall back to desktop-wide keyboard injection.
 
 When authoring locators for actions, include `testId`, `role`, and `page`
 whenever possible. If duplicate visible targets share a `testId`, callers must

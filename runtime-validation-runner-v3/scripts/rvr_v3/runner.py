@@ -33,8 +33,10 @@ from rvr_v3.validation import ValidationError, _canonical_digest, _scenario_hash
 VALUE_ACTIONS = {"select", "type"}
 MUTATING_ACTIONS = {"click", "doubleClick", "drag", "rightClick", "select", "toggle", "type"}
 ACT_ACTIONS = {*MUTATING_ACTIONS, "focus", "wait"}
-SUPPORTED_ACTIONS = ACT_ACTIONS
+DIRECT_ACT_ACTIONS = {"keyChord"}
+SUPPORTED_ACTIONS = {*ACT_ACTIONS, *DIRECT_ACT_ACTIONS}
 SCENARIO_ACTIONS = {*ACT_ACTIONS, "ensure"}
+_KEY_CHORD_MODIFIERS = {"Alt", "Ctrl", "Meta", "Shift"}
 _SENSITIVE_KEY_PARTS = ("password", "pin", "secret", "token", "api_key", "apikey")
 _BRIDGE_POLICY_KEYS = {"review", "sensitive"}
 _CLEANUP_SUCCESS_ALIAS_KEYS = ("notFoundOk", "notFoundIsSuccess", "reportsNotFoundAsSuccess")
@@ -161,6 +163,11 @@ class BridgeBackend:
         self._record({"action": "toggle", "target": _target_name(locator)})
         return result
 
+    def key_chord(self, key: str, modifiers: list[str]) -> dict[str, Any]:
+        result = _run_async(self._client.key_chord(key, modifiers))
+        self._record({"action": "keyChord", "trigger": key, "modifiers": list(modifiers)})
+        return result
+
     def select(self, locator: dict[str, Any], value: str) -> dict[str, Any]:
         result = _run_async(self._client.select(locator, value))
         self._record({"action": "select", "target": _target_name(locator), "value": value})
@@ -266,7 +273,7 @@ def act(
     *,
     automation_root: str | Path,
     locators: str | Path,
-    target: str,
+    target: str | None,
     action: str,
     fixture: str | Path | None = None,
     bridge_url: str | None = None,
@@ -279,6 +286,8 @@ def act(
     delta_y: int | float = 0,
     value: str | None = None,
     secret_ref: str | None = None,
+    key: str | None = None,
+    modifiers: list[str] | None = None,
     runtime_config: str | Path | None = None,
     backend: Any | None = None,
 ) -> dict[str, Any]:
@@ -290,9 +299,12 @@ def act(
             f"Unsupported action: {action}",
             {"action": action},
         )
+    if action == "keyChord" and fixture is not None:
+        raise RunnerError("Action keyChord requires a live bridge", status=2)
+    normalized_key, normalized_modifiers = _resolve_key_chord_input(action, key, modifiers)
     if action == "drag":
         _validate_drag_delta(delta_x, delta_y)
-    if (action in MUTATING_ACTIONS or action == "wait") and not postcondition:
+    if (action in MUTATING_ACTIONS or action in DIRECT_ACT_ACTIONS or action == "wait") and not postcondition:
         raise RunnerError("Mutating actions require --postcondition", status=2)
     if fixture is not None and runtime_config is not None and action not in VALUE_ACTIONS:
         raise RunnerError("--runtime-config for non-value actions requires live act", status=2)
@@ -310,7 +322,11 @@ def act(
     )
 
     locator_set = load_locators(automation_root, locators)
-    locator = _locator_for_target(locator_set.raw, target)
+    locator = None
+    if action not in DIRECT_ACT_ACTIONS:
+        if not target:
+            raise RunnerError(f"Action {action} requires --target", status=2)
+        locator = _locator_for_target(locator_set.raw, target)
     condition = _load_postcondition(automation_root, locator_set.raw, postcondition)
     _resolve_path_under_root(automation_root, output_dir, must_exist=False)
     if fixture is None:
@@ -340,7 +356,11 @@ def act(
 
     action_result: Any = None
     action_entry: dict[str, Any] | None = None
-    if action == "wait":
+    if action == "keyChord":
+        action_result = backend.key_chord(normalized_key, normalized_modifiers)
+        if backend.actions:
+            action_entry = backend.actions[-1]
+    elif action == "wait":
         if condition is None:
             raise RunnerError("Wait action requires --postcondition", status=2)
         if isinstance(backend, BridgeBackend):
@@ -348,6 +368,7 @@ def act(
         else:
             backend.wait(condition)
     else:
+        assert locator is not None
         backend.find(locator)
         action_result = _dispatch(
             backend,
@@ -369,7 +390,11 @@ def act(
 
     bundle = _create_bundle(automation_root, output_dir)
     feedback_paths: list[Path] = []
-    if isinstance(backend, BridgeBackend) and action in MUTATING_ACTIONS and action_entry is not None:
+    if (
+        isinstance(backend, BridgeBackend)
+        and (action in MUTATING_ACTIONS or action in DIRECT_ACT_ACTIONS)
+        and action_entry is not None
+    ):
         relative_path = _live_feedback_relative_path(0, action)
         action_entry["evidencePaths"] = [
             *list(action_entry.get("evidencePaths", [])),
@@ -732,6 +757,29 @@ def _validate_drag_delta(delta_x: Any, delta_y: Any) -> None:
             raise RunnerError(f"Action drag {key} must be a finite number", status=2)
     if delta_x == 0 and delta_y == 0:
         raise RunnerError("Action drag requires a non-zero delta", status=2)
+
+
+def _resolve_key_chord_input(
+    action: str,
+    key: str | None,
+    modifiers: list[str] | None,
+) -> tuple[str, list[str]]:
+    normalized_modifiers = list(modifiers or [])
+    if action != "keyChord":
+        if key is not None or normalized_modifiers:
+            raise RunnerError("--key and --modifier apply only to keyChord", status=2)
+        return "", []
+    if not isinstance(key, str) or not key or key != key.strip():
+        raise RunnerError("Action keyChord requires a non-empty canonical --key", status=2)
+    if len(normalized_modifiers) != len(set(normalized_modifiers)):
+        raise RunnerError("Action keyChord modifiers must be unique", status=2)
+    invalid_modifiers = [value for value in normalized_modifiers if value not in _KEY_CHORD_MODIFIERS]
+    if invalid_modifiers:
+        raise RunnerError(
+            f"Action keyChord has unsupported modifier: {invalid_modifiers[0]}",
+            status=2,
+        )
+    return key, normalized_modifiers
 
 
 def _resolve_value_action_input(

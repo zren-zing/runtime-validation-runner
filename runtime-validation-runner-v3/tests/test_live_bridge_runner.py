@@ -65,6 +65,7 @@ class FakeBridgeServer:
         self.dragged = False
         self.right_clicked = False
         self.double_clicked = False
+        self.last_key_chord: tuple[str, list[str]] | None = None
         self.typed_value: str | None = None
         self.selected_value: str | None = None
         self.fail_property_after_wait = False
@@ -132,6 +133,12 @@ class FakeBridgeServer:
         elif method == "rvr.doubleClick":
             self.double_clicked = True
             result = self._state()
+        elif method == "rvr.keyChord":
+            self.last_key_chord = (str(params["key"]), list(params["modifiers"]))
+            result = {
+                **self._state(),
+                "dispatchMode": "qt-bound-window-key-event",
+            }
         elif method == "rvr.property":
             if (
                 self.fail_property_after_wait
@@ -207,6 +214,9 @@ class FakeBridgeServer:
         if name == "value" and test_id == "login.username":
             return "dragged" if self.dragged else "idle"
         if name == "text" and test_id == "login.username":
+            if self.last_key_chord is not None:
+                key, modifiers = self.last_key_chord
+                return "+".join([*modifiers, key])
             if self.double_clicked:
                 return "double-clicked"
             if self.right_clicked:
@@ -927,6 +937,179 @@ evidence:
     assert server.requests
     assert all(request["params"]["bridgeSessionId"] == "session-live" for request in server.requests)
     assert all(request["params"]["windowBinding"] == "window-live" for request in server.requests)
+
+
+def test_act_can_dispatch_live_key_chord_without_action_target(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, _scenario, locators, _runtime, output_dir = arrange_root(tmp_path)
+    server = FakeBridgeServer()
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+
+    assert main(
+        [
+            "act",
+            *live_options(root, output_dir),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--action",
+            "keyChord",
+            "--key",
+            "B",
+            "--modifier",
+            "Ctrl",
+            "--modifier",
+            "Shift",
+            "--postcondition",
+            str(
+                write_json(
+                    root / "postcondition.json",
+                    {
+                        "target": "login.username",
+                        "property": "text",
+                        "equals": "Ctrl+Shift+B",
+                    },
+                ).relative_to(root)
+            ),
+        ]
+    ) == 0
+
+    key_request = next(request for request in server.requests if request["method"] == "rvr.keyChord")
+    assert key_request["params"]["key"] == "B"
+    assert key_request["params"]["modifiers"] == ["Ctrl", "Shift"]
+    assert key_request["params"]["bridgeSessionId"] == "session-live"
+    assert key_request["params"]["windowBinding"] == "window-live"
+    assert all(request["method"] != "rvr.find" for request in server.requests)
+
+    run_dir = latest_run(output_dir)
+    trace = read_json(run_dir / "trace.json")
+    assert trace["entries"][0]["action"] == "keyChord"  # type: ignore[index]
+    feedback = read_json(run_dir / "sanitized" / "live-feedback" / "step-000-keyChord.json")
+    assert feedback["actionResult"]["dispatchMode"] == "qt-bound-window-key-event"  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    ("extra_options", "expected_error"),
+    (
+        ([], "requires a non-empty canonical --key"),
+        (["--key", "B", "--modifier", "Control"], "unsupported modifier: Control"),
+        (
+            ["--key", "B", "--modifier", "Ctrl", "--modifier", "Ctrl"],
+            "modifiers must be unique",
+        ),
+    ),
+)
+def test_live_key_chord_rejects_invalid_input_before_bridge_dispatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra_options: list[str],
+    expected_error: str,
+) -> None:
+    root, _scenario, locators, _runtime, output_dir = arrange_root(tmp_path)
+    server = FakeBridgeServer()
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+
+    status = main(
+        [
+            "act",
+            *live_options(root, output_dir),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--action",
+            "keyChord",
+            "--postcondition",
+            str(
+                write_json(
+                    root / "postcondition.json",
+                    {"target": "login.username", "property": "text", "equals": "unused"},
+                ).relative_to(root)
+            ),
+            *extra_options,
+            "--json",
+        ]
+    )
+
+    assert status == 2
+    payload = json.loads(capsys.readouterr().out)
+    assert expected_error in payload["error"]
+    assert server.requests == []
+    assert not output_dir.exists()
+
+
+def test_fixture_key_chord_is_rejected_before_backend_dispatch(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, _scenario, locators, _runtime, output_dir = arrange_root(tmp_path)
+    fixture = write_json(root / "fixture.json", {"state": {}, "tree": {"elements": []}})
+
+    status = main(
+        [
+            "act",
+            "--automation-root",
+            str(root),
+            "--fixture",
+            str(fixture.relative_to(root)),
+            "--output-dir",
+            str(output_dir.relative_to(root)),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--action",
+            "keyChord",
+            "--key",
+            "B",
+            "--postcondition",
+            str(
+                write_json(
+                    root / "postcondition.json",
+                    {"target": "login.username", "property": "text", "equals": "unused"},
+                ).relative_to(root)
+            ),
+            "--json",
+        ]
+    )
+
+    assert status == 2
+    assert "requires a live bridge" in json.loads(capsys.readouterr().out)["error"]
+    assert not output_dir.exists()
+
+
+def test_live_key_chord_rejects_wrong_window_binding_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root, _scenario, locators, _runtime, output_dir = arrange_root(tmp_path)
+    server = FakeBridgeServer(response_window_binding="other-window")
+    install_fake_bridge(monkeypatch, server)
+    monkeypatch.setenv("RVR_LIVE_TOKEN", "secret-token")
+
+    status = main(
+        [
+            "act",
+            *live_options(root, output_dir),
+            "--locators",
+            str(locators.relative_to(root)),
+            "--action",
+            "keyChord",
+            "--key",
+            "B",
+            "--postcondition",
+            str(
+                write_json(
+                    root / "postcondition.json",
+                    {"target": "login.username", "property": "text", "equals": "B"},
+                ).relative_to(root)
+            ),
+        ]
+    )
+
+    assert status == 1
+    assert [request["method"] for request in server.requests] == ["rvr.keyChord"]
+    assert not output_dir.exists()
 
 
 def test_live_run_preflight_rejects_placeholder_bridge_config_before_connect(

@@ -272,7 +272,7 @@ Execute one allowlisted action against the bridge.
 
 Responsibilities:
 
-- Resolve exactly one target.
+- Resolve exactly one target, except for targetless `keyChord`.
 - Check page, visibility, enabled state, bounds, and action allowlist.
 - Execute the action.
 - Verify the declared postcondition.
@@ -284,7 +284,12 @@ Responsibilities:
 multi-step scenarios.
 
 Supported actions are `click`, `rightClick`, `doubleClick`, `drag`, `toggle`,
-`focus`, `type`, `select`, and `wait`. `type` and `select` require value input
+`focus`, `type`, `select`, `wait`, and live-only `keyChord`. `keyChord` is a
+targetless direct action that requires `--key <canonical-key>` and accepts
+repeatable `--modifier <Ctrl|Alt|Shift|Meta>` options. It sends an in-process
+Qt key event only to the bridge-bound window; it still requires `--locators`
+and `--postcondition` so the resulting business state is verified. `type` and
+`select` require value input
 through `--value`; `type` may use `--secret-ref <NAME>` with `--runtime-config`
 so the runner resolves the value from the configured environment secret while
 traces record only the `secretRef` and redacted marker. `drag` requires finite
@@ -292,6 +297,11 @@ traces record only the `secretRef` and redacted marker. `drag` requires finite
 is read-only condition polling and requires `--postcondition <json-file>`;
 `--postcondition` accepts a JSON file path, not inline JSON. The scenario-only
 `ensure` control-flow action is rejected by `act`.
+
+`keyChord` is rejected in fixture mode, when `--key` is missing or padded,
+when modifiers are unknown or repeated, and when the bridge response lacks the
+expected session/window binding evidence. Bridge-side canonical key validation
+remains authoritative for the consuming Qt application.
 
 Live `act` accepts `--runtime-config` for every supported action so configured
 redacted log and bridge feedback can be collected. `--value` and

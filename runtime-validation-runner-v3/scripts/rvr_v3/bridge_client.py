@@ -106,6 +106,9 @@ class BridgeClient:
     async def toggle(self, locator: dict[str, Any]) -> dict[str, Any]:
         return _require_mapping(await self.call("rvr.toggle", {"locator": locator}))
 
+    async def key_chord(self, key: str, modifiers: list[str]) -> dict[str, Any]:
+        return _require_mapping(await self.call("rvr.keyChord", {"key": key, "modifiers": modifiers}))
+
     async def wait(self, condition: dict[str, Any]) -> dict[str, Any]:
         return _require_mapping(await self.call("rvr.wait", {"condition": condition}))
 
@@ -242,6 +245,7 @@ def _requires_binding_evidence(method: str) -> bool:
         "rvr.focus",
         "rvr.select",
         "rvr.toggle",
+        "rvr.keyChord",
         "rvr.wait",
     }
 

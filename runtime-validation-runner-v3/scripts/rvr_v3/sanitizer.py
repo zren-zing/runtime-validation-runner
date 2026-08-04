@@ -40,6 +40,7 @@ _SAFE_TEXT_FIELDS = {
     "api_version",
     "category",
     "current_page",
+    "dispatch_mode",
     "equals",
     "failed_command",
     "focused_target",

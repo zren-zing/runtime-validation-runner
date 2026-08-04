@@ -176,6 +176,8 @@ def add_act_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--action")
     parser.add_argument("--value")
     parser.add_argument("--secret-ref")
+    parser.add_argument("--key")
+    parser.add_argument("--modifier", action="append", dest="modifiers", default=[])
     parser.add_argument("--runtime-config")
     parser.add_argument("--delta-x", type=float, default=0)
     parser.add_argument("--delta-y", type=float, default=0)
@@ -446,11 +448,10 @@ def handle_observe(args: argparse.Namespace) -> int:
 def handle_act(args: argparse.Namespace) -> int:
     from rvr_v3.runner import act, print_runner_error
 
-    missing = [
-        name
-        for name in ("automation_root", "locators", "target", "action", "output_dir")
-        if not getattr(args, name)
-    ]
+    required = ["automation_root", "locators", "action", "output_dir"]
+    if args.action != "keyChord":
+        required.append("target")
+    missing = [name for name in required if not getattr(args, name)]
     if missing:
         return _print_command_error(
             args,
@@ -478,6 +479,8 @@ def handle_act(args: argparse.Namespace) -> int:
             delta_y=args.delta_y,
             value=args.value,
             secret_ref=args.secret_ref,
+            key=args.key,
+            modifiers=args.modifiers,
             runtime_config=args.runtime_config,
         )
     except Exception as error:
